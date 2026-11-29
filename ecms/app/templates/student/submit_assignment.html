@@ -150,6 +150,79 @@
     line-height: 1.6;
   }
 
+  .teacher-attachment-card {
+    background: var(--primary-soft);
+    border: 1px solid var(--primary-border);
+    border-radius: 12px;
+    padding: 13px 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .teacher-attachment-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .teacher-attachment-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: #ffffff;
+    color: var(--primary);
+    border: 1px solid var(--primary-border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1rem;
+    flex-shrink: 0;
+  }
+
+  .teacher-attachment-text {
+    min-width: 0;
+  }
+
+  .teacher-attachment-label {
+    font-size: 0.74rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--primary);
+    margin-bottom: 2px;
+  }
+
+  .teacher-attachment-name {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--slate-800);
+    word-break: break-word;
+  }
+
+  .btn-download-material {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 13px;
+    border-radius: 9px;
+    background: var(--primary);
+    color: #ffffff;
+    font-size: 0.8rem;
+    font-weight: 700;
+    text-decoration: none;
+    transition: all 0.2s ease;
+    flex-shrink: 0;
+  }
+
+  .btn-download-material:hover {
+    background: var(--primary-hover);
+    color: #ffffff;
+  }
+
   .metadata-list {
     display: flex;
     flex-direction: column;
@@ -466,6 +539,23 @@
         {{ assignment.description or 'Please review the tasks and instructions provided by your instructor and upload your completed solution.' }}
       </div>
 
+      {% if has_attachment %}
+      <div class="teacher-attachment-card">
+        <div class="teacher-attachment-meta">
+          <div class="teacher-attachment-icon">
+            <i class="fa-solid fa-file-word"></i>
+          </div>
+          <div class="teacher-attachment-text">
+            <div class="teacher-attachment-label">Assignment Questions File</div>
+            <div class="teacher-attachment-name">{{ attachment_name or 'Attached Assignment File' }}</div>
+          </div>
+        </div>
+        <a href="{{ url_for('teachers.assignment_attachment', assignment_id=assignment.id) }}" class="btn-download-material">
+          <i class="fa-solid fa-download"></i> Download File
+        </a>
+      </div>
+      {% endif %}
+
       <div class="metadata-list">
         <div class="meta-row">
           <span class="label"><i class="fa-solid fa-graduation-cap"></i> Course</span>
@@ -499,15 +589,15 @@
           <div>
             <div class="input-label-row">
               <label for="submissionText">Submission Text</label>
-              <span class="text-counter-badge" id="charCounter">0 characters</span>
+              <span class="text-counter-badge" id="charCounter">{{ (submission.submission_text or '')|length }} characters</span>
             </div>
-            <textarea 
-              name="content" 
-              id="submissionText" 
-              class="submission-textarea" 
+            <textarea
+              name="submission_text"
+              id="submissionText"
+              class="submission-textarea"
               placeholder="Write your detailed answer, notes, or explanations here..."
               oninput="updateCharCount(this)"
-            ></textarea>
+            >{{ submission.submission_text if submission and submission.submission_text else '' }}</textarea>
           </div>
 
           <!-- File Upload Section (Drag & Drop) -->
@@ -563,12 +653,11 @@
     if (input.files && input.files[0]) {
       const file = input.files[0];
       document.getElementById('previewFileName').textContent = file.name;
-      
+
       const sizeKB = (file.size / 1024).toFixed(1);
       const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
       document.getElementById('previewFileSize').textContent = file.size > 1048576 ? sizeMB + ' MB' : sizeKB + ' KB';
-      
-      // تبديل الأيقونة حسب الامتداد
+
       const ext = file.name.split('.').pop().toLowerCase();
       const icon = document.getElementById('fileIcon');
       if (['pdf'].includes(ext)) {
@@ -597,7 +686,6 @@
     document.getElementById('dropzoneBox').style.display = 'block';
   }
 
-  // تأثيرات السحب والإفلات
   const dropzone = document.getElementById('dropzoneBox');
   ['dragenter', 'dragover'].forEach(eventName => {
     dropzone.addEventListener(eventName, (e) => {
