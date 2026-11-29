@@ -1,20 +1,3 @@
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Edit Instructor</title><link rel="stylesheet" href="{{ url_for('static', filename='professional.css') }}"><link rel="icon" href="{{ url_for('static',filename='brand/learnova-icon.svg') }}"></head>
-<body><header class="topbar"><a class="brand" href="{{ url_for('admin.dashboard') }}">Learnova LMS</a><nav class="admin-nav"><a href="{{ url_for('admin.dashboard') }}">Dashboard</a><a href="{{ url_for('admin.manage_students') }}">Students</a><a href="{{ url_for('admin.manage_teachers') }}">Instructors</a><a href="{{ url_for('admin.manage_courses') }}">Courses</a><a href="{{ url_for('admin.reports_teachers') }}">Reports</a></nav></header><main class="container"><div class="page-heading"><div><span class="eyebrow">INSTRUCTOR MANAGEMENT</span><h1>Edit Instructor Profile</h1><p>Update professional, academic, and account details.</p></div></div><section class="form-card wide-form"><form method="POST">
-<div class="form-grid">
-  <div class="field full"><label>Full Name <span>*</span></label><input name="name_person" value="{{ teacher.name_person if teacher else '' }}" required></div>
-  <div class="field"><label>Employee ID <span>*</span></label><input name="employee_id" value="{{ teacher.employee_id if teacher else '' }}" placeholder="e.g. EMP-1042" required></div>
-  <div class="field"><label>Username <span>*</span></label><input name="username" value="{{ teacher.username if teacher else '' }}" required></div>
-  <div class="field"><label>Email <span>*</span></label><input type="email" name="email" value="{{ teacher.email if teacher else '' }}" required></div>
-  <div class="field"><label>Password {% if teacher %}<small>(leave blank to keep current)</small>{% else %}<span>*</span>{% endif %}</label><input type="password" name="password" {% if not teacher %}required{% endif %}></div>
-  <div class="field"><label>Phone Number</label><input name="phone" value="{{ teacher.phone if teacher else '' }}"></div>
-  <div class="field"><label>Department</label><select name="department"><option value="">Select department</option>{% for item in ['Software Engineering','Computer Science','Artificial Intelligence','Cyber Security','Information Technology','Data Science','Business'] %}<option value="{{ item }}" {% if teacher and teacher.department == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
-  <div class="field"><label>Academic Rank</label><select name="academic_rank"><option value="">Select rank</option>{% for item in ['Teaching Assistant','Lecturer','Assistant Professor','Associate Professor','Professor'] %}<option value="{{ item }}" {% if teacher and teacher.academic_rank == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
-  <div class="field"><label>Office Number</label><input name="office_number" value="{{ teacher.office_number if teacher else '' }}"></div>
-  <div class="field"><label>Gender</label><select name="gender"><option value="">Select gender</option>{% for item in ['Male','Female'] %}<option value="{{ item }}" {% if teacher and teacher.gender == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
-  <div class="field"><label>Status</label><select name="status">{% for item in ['Active','Inactive'] %}<option value="{{ item }}" {% if (teacher and teacher.status == item) or (not teacher and item == 'Active') %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
-</div><div class="form-actions"><a class="secondary-btn" href="{{ url_for('admin.manage_teachers') }}">Cancel</a><button type="submit">Save Changes</button></div></form></section></main></body></html>
 <!doctype html>
 <html lang="en" dir="ltr" data-theme="light">
 <head>
@@ -372,17 +355,17 @@
   <div class="bg-grid"></div>
 
   <nav class="top-nav">
-    <a href="/" class="brand-link">
+    <a href="{{ url_for('admin.dashboard') }}" class="brand-link">
       <img src="{{ url_for('static', filename='brand/learnova-icon.svg') }}" alt="Learnova">
       <span>Learnova LMS</span>
     </a>
 
     <div class="nav-links">
-      <a href="/" class="nav-item" data-i18n="navDash">Dashboard</a>
-      <a href="/student/dashboard" class="nav-item" data-i18n="navStudents">Students</a>
-      <a href="/teacher/dashboard" class="nav-item active" data-i18n="navInstructors">Instructors</a>
-      <a href="/student/courses" class="nav-item" data-i18n="navCourses">Courses</a>
-      <a href="/student/reports" class="nav-item" data-i18n="navReports">Reports</a>
+      <a href="{{ url_for('admin.dashboard') }}" class="nav-item" data-i18n="navDash">Dashboard</a>
+      <a href="{{ url_for('admin.manage_students') }}" class="nav-item" data-i18n="navStudents">Students</a>
+      <a href="{{ url_for('admin.manage_teachers') }}" class="nav-item active" data-i18n="navInstructors">Instructors</a>
+      <a href="{{ url_for('admin.manage_courses') }}" class="nav-item" data-i18n="navCourses">Courses</a>
+      <a href="{{ url_for('admin.reports_teachers') }}" class="nav-item" data-i18n="navReports">Reports</a>
     </div>
 
     <div class="nav-controls">
@@ -396,6 +379,8 @@
       </button>
     </div>
   </nav>
+
+  {% set record = teacher if teacher is defined and teacher else (instructor if instructor is defined and instructor else None) %}
 
   <main class="page-container">
     <div class="page-header">
@@ -423,7 +408,7 @@
             <span class="req-star">*</span>
           </label>
           <input id="full_name" name="name_person" type="text" class="input-control"
-                 value="{{ instructor.name_person if instructor is defined and instructor.name_person else 'Dr. Ahmed Mohamed Ali' }}" required>
+                 value="{{ record.name_person if record and record.name_person else '' }}" required>
         </div>
 
         <div class="field-group">
@@ -432,7 +417,7 @@
             <span class="req-star">*</span>
           </label>
           <input id="employee_id" name="employee_id" type="text" class="input-control"
-                 value="{{ instructor.employee_id if instructor is defined and instructor.employee_id else 'ahmed.ali' }}" required>
+                 value="{{ record.employee_id if record and record.employee_id else '' }}" placeholder="e.g. EMP-1042" required>
         </div>
 
         <div class="field-group">
@@ -441,7 +426,7 @@
             <span class="req-star">*</span>
           </label>
           <input id="username" name="username" type="text" class="input-control"
-                 value="{{ instructor.username if instructor is defined and instructor.username else 'ahmed.ali' }}" required>
+                 value="{{ record.username if record and record.username else '' }}" required>
         </div>
 
         <div class="field-group">
@@ -450,15 +435,20 @@
             <span class="req-star">*</span>
           </label>
           <input id="email" name="email" type="email" class="input-control"
-                 value="{{ instructor.email if instructor is defined and instructor.email else 'ahmed.ali@example.com' }}" required>
+                 value="{{ record.email if record and record.email else '' }}" required>
         </div>
 
         <div class="field-group">
           <label class="field-label" for="password">
             <span data-i18n="password">Password</span>
-            <span class="field-hint" data-i18n="passHint">(leave blank to keep current)</span>
+            {% if record %}
+              <span class="field-hint" data-i18n="passHint">(leave blank to keep current)</span>
+            {% else %}
+              <span class="req-star">*</span>
+            {% endif %}
           </label>
-          <input id="password" name="new_password" type="password" class="input-control" placeholder="••••••••">
+          <input id="password" name="password" type="password" class="input-control"
+                 placeholder="••••••••" {% if not record %}required{% endif %}>
         </div>
 
         <div class="field-group">
@@ -466,18 +456,19 @@
             <span data-i18n="phone">Phone Number</span>
           </label>
           <input id="phone" name="phone" type="text" class="input-control"
-                 value="{{ instructor.phone if instructor is defined and instructor.phone else '+971501000001' }}">
+                 value="{{ record.phone if record and record.phone else '' }}">
         </div>
 
         <div class="field-group">
           <label class="field-label" for="department">
             <span data-i18n="department">Department</span>
           </label>
-          {% set current_dept = instructor.department if instructor is defined and instructor.department else 'Software Engineering' %}
+          {% set current_dept = record.department if record and record.department else '' %}
           <select id="department" name="department" class="select-control">
-            <option value="Software Engineering" {% if current_dept == 'Software Engineering' %}selected{% endif %}>Software Engineering</option>
-            <option value="Computer Science" {% if current_dept == 'Computer Science' %}selected{% endif %}>Computer Science</option>
-            <option value="Information Technology" {% if current_dept == 'Information Technology' %}selected{% endif %}>Information Technology</option>
+            <option value="" data-i18n="selectDept">Select department</option>
+            {% for item in ['Software Engineering', 'Computer Science', 'Artificial Intelligence', 'Cyber Security', 'Information Technology', 'Data Science', 'Business'] %}
+              <option value="{{ item }}" {% if current_dept == item %}selected{% endif %}>{{ item }}</option>
+            {% endfor %}
           </select>
         </div>
 
@@ -485,12 +476,12 @@
           <label class="field-label" for="academic_rank">
             <span data-i18n="rank">Academic Rank</span>
           </label>
-          {% set current_rank = instructor.academic_rank if instructor is defined and instructor.academic_rank else 'Professor' %}
+          {% set current_rank = record.academic_rank if record and record.academic_rank else '' %}
           <select id="academic_rank" name="academic_rank" class="select-control">
-            <option value="Lecturer" {% if current_rank == 'Lecturer' %}selected{% endif %}>Lecturer</option>
-            <option value="Assistant Professor" {% if current_rank == 'Assistant Professor' %}selected{% endif %}>Assistant Professor</option>
-            <option value="Associate Professor" {% if current_rank == 'Associate Professor' %}selected{% endif %}>Associate Professor</option>
-            <option value="Professor" {% if current_rank == 'Professor' %}selected{% endif %}>Professor</option>
+            <option value="" data-i18n="selectRank">Select rank</option>
+            {% for item in ['Teaching Assistant', 'Lecturer', 'Assistant Professor', 'Associate Professor', 'Professor'] %}
+              <option value="{{ item }}" {% if current_rank == item %}selected{% endif %}>{{ item }}</option>
+            {% endfor %}
           </select>
         </div>
 
@@ -499,23 +490,36 @@
             <span data-i18n="office">Office Number</span>
           </label>
           <input id="office_number" name="office_number" type="text" class="input-control"
-                 value="{{ instructor.office_number if instructor is defined and instructor.office_number else 'A-201' }}">
+                 value="{{ record.office_number if record and record.office_number else '' }}">
         </div>
 
         <div class="field-group">
           <label class="field-label" for="gender">
             <span data-i18n="gender">Gender</span>
           </label>
-          {% set current_gender = instructor.gender if instructor is defined and instructor.gender else 'Male' %}
+          {% set current_gender = record.gender if record and record.gender else '' %}
           <select id="gender" name="gender" class="select-control">
+            <option value="" data-i18n="selectGender">Select gender</option>
             <option value="Male" {% if current_gender == 'Male' %}selected{% endif %}>Male</option>
             <option value="Female" {% if current_gender == 'Female' %}selected{% endif %}>Female</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="status">
+            <span data-i18n="status">Status</span>
+          </label>
+          {% set current_status = record.status if record and record.status else 'Active' %}
+          <select id="status" name="status" class="select-control">
+            {% for item in ['Active', 'Inactive'] %}
+              <option value="{{ item }}" {% if current_status == item %}selected{% endif %}>{{ item }}</option>
+            {% endfor %}
           </select>
         </div>
       </div>
 
       <div class="form-actions">
-        <a href="/teacher/dashboard" class="btn-cancel" data-i18n="cancel">Cancel</a>
+        <a href="{{ url_for('admin.manage_teachers') }}" class="btn-cancel" data-i18n="cancel">Cancel</a>
         <button type="submit" class="btn-save">
           <svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
           <span data-i18n="saveBtn">Save Changes</span>
@@ -539,8 +543,11 @@
         subtitle: 'Update professional, academic, and account details.',
         fullName: 'Full Name', empId: 'Employee ID', username: 'Username', email: 'Email',
         password: 'Password', passHint: '(leave blank to keep current)', phone: 'Phone Number',
-        department: 'Department', rank: 'Academic Rank', office: 'Office Number', gender: 'Gender',
-        cancel: 'Cancel', saveBtn: 'Save Changes', dark: 'Dark Mode', light: 'Light Mode', switchLang: 'العربية'
+        department: 'Department', selectDept: 'Select department',
+        rank: 'Academic Rank', selectRank: 'Select rank',
+        office: 'Office Number', gender: 'Gender', selectGender: 'Select gender',
+        status: 'Status', cancel: 'Cancel', saveBtn: 'Save Changes',
+        dark: 'Dark Mode', light: 'Light Mode', switchLang: 'العربية'
       },
       ar: {
         navDash: 'الرئيسية', navStudents: 'الطلاب', navInstructors: 'المدرسون', navCourses: 'المقررات', navReports: 'التقارير',
@@ -548,8 +555,11 @@
         subtitle: 'تحديث البيانات الأكاديمية والوظيفية ومعلومات الحساب.',
         fullName: 'الاسم الكامل', empId: 'الرقم الوظيفي', username: 'اسم المستخدم', email: 'البريد الإلكتروني',
         password: 'كلمة المرور', passHint: '(اتركه فارغاً للإبقاء على الحالية)', phone: 'رقم الهاتف',
-        department: 'القسم الأكاديمي', rank: 'الرتبة الأكاديمية', office: 'رقم المكتب', gender: 'الجنس',
-        cancel: 'إلغاء', saveBtn: 'حفظ التغييرات', dark: 'الوضع الداكن', light: 'الوضع الفاتح', switchLang: 'English'
+        department: 'القسم الأكاديمي', selectDept: 'اختر القسم',
+        rank: 'الرتبة الأكاديمية', selectRank: 'اختر الرتبة',
+        office: 'رقم المكتب', gender: 'الجنس', selectGender: 'اختر الجنس',
+        status: 'الحالة', cancel: 'إلغاء', saveBtn: 'حفظ التغييرات',
+        dark: 'الوضع الداكن', light: 'الوضع الفاتح', switchLang: 'English'
       }
     };
 
