@@ -92,7 +92,7 @@
 
   .submission-grid {
     display: grid;
-    grid-template-columns: 360px 1fr;
+    grid-template-columns: 380px 1fr;
     gap: 24px;
     align-items: start;
   }
@@ -145,9 +145,38 @@
     border: 1px solid var(--slate-200);
     border-radius: 12px;
     padding: 14px 16px;
-    font-size: 0.9rem;
+    font-size: 0.88rem;
     color: var(--slate-700);
     line-height: 1.6;
+  }
+
+  .prompt-intro-banner {
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--primary);
+    background: var(--primary-soft);
+    border: 1px solid var(--primary-border);
+    padding: 7px 11px;
+    border-radius: 8px;
+    margin-bottom: 12px;
+  }
+
+  .questions-ordered-list {
+    margin: 0;
+    padding-inline-start: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .questions-ordered-list li {
+    background: #ffffff;
+    border: 1px solid var(--slate-200);
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 0.85rem;
+    color: var(--slate-800);
+    line-height: 1.5;
   }
 
   .teacher-attachment-card {
@@ -305,6 +334,8 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
     margin-bottom: 8px;
   }
 
@@ -312,6 +343,32 @@
     font-size: 0.88rem;
     font-weight: 700;
     color: var(--slate-800);
+  }
+
+  .text-helper-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .btn-insert-numbers {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--primary-border);
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-insert-numbers:hover {
+    background: var(--primary);
+    color: #ffffff;
   }
 
   .text-counter-badge {
@@ -531,11 +588,11 @@
         </div>
         <div class="sidebar-header-text">
           <h3>Assignment Details</h3>
-          <span>Instructions & Deadlines</span>
+          <span>Instructions &amp; Deadlines</span>
         </div>
       </div>
 
-      <div class="assignment-prompt-box">
+      <div class="assignment-prompt-box" id="assignmentPromptBox" data-raw-description="{{ (assignment.description or 'Please review the tasks and instructions provided by your instructor and upload your completed solution.')|e }}">
         {{ assignment.description or 'Please review the tasks and instructions provided by your instructor and upload your completed solution.' }}
       </div>
 
@@ -589,7 +646,12 @@
           <div>
             <div class="input-label-row">
               <label for="submissionText">Submission Text</label>
-              <span class="text-counter-badge" id="charCounter">{{ (submission.submission_text or '')|length }} characters</span>
+              <div class="text-helper-tools">
+                <button type="button" class="btn-insert-numbers" id="insertQuestionNumbersBtn" onclick="insertQuestionNumbers()" style="display: none;">
+                  <i class="fa-solid fa-list-ol"></i> Insert Question Numbers
+                </button>
+                <span class="text-counter-badge" id="charCounter">{{ (submission.submission_text or '')|length }} characters</span>
+              </div>
             </div>
             <textarea
               name="submission_text"
@@ -612,7 +674,7 @@
               <div class="dropzone-icon">
                 <i class="fa-solid fa-cloud-arrow-up"></i>
               </div>
-              <div class="dropzone-title">Click to browse or drag & drop your document here</div>
+              <div class="dropzone-title">Click to browse or drag &amp; drop your document here</div>
               <div class="dropzone-subtitle">Supported formats: PDF, DOC, DOCX, ZIP, PNG, JPG (Max 25MB)</div>
             </div>
 
@@ -644,10 +706,69 @@
 </div>
 
 <script>
+  let detectedQuestionCount = 0;
+
   function updateCharCount(textarea) {
     const chars = textarea.value.length;
     document.getElementById('charCounter').textContent = chars + ' character' + (chars !== 1 ? 's' : '');
   }
+
+  function insertQuestionNumbers() {
+    const textarea = document.getElementById('submissionText');
+    if (!textarea || detectedQuestionCount < 2) return;
+
+    const template = Array.from({ length: detectedQuestionCount }, (_, idx) => `${idx + 1}. `).join('\n\n');
+    if (!textarea.value.trim()) {
+      textarea.value = template;
+    } else {
+      textarea.value = textarea.value.trimEnd() + '\n\n' + template;
+    }
+    textarea.focus();
+    updateCharCount(textarea);
+  }
+
+  function formatAssignmentPrompt() {
+    const box = document.getElementById('assignmentPromptBox');
+    if (!box) return;
+
+    const raw = (box.getAttribute('data-raw-description') || '').trim();
+    const match = raw.match(/([\s\S]*?)(?:^|\s)1\.\s+([\s\S]+)/);
+    if (!match) return;
+
+    const introText = match[1].replace(/^[\s\-•]+/, '').trim();
+    const questionsPart = '1. ' + match[2].trim();
+    const items = questionsPart
+      .split(/(?=\s*\d+\.\s+)/)
+      .map(q => q.replace(/^\s*\d+\.\s*/, '').trim())
+      .filter(Boolean);
+
+    if (items.length < 2) return;
+
+    detectedQuestionCount = items.length;
+    const insertBtn = document.getElementById('insertQuestionNumbersBtn');
+    if (insertBtn) {
+      insertBtn.style.display = 'inline-flex';
+    }
+
+    box.innerHTML = '';
+    if (introText) {
+      const introEl = document.createElement('div');
+      introEl.className = 'prompt-intro-banner';
+      introEl.textContent = introText;
+      box.appendChild(introEl);
+    }
+
+    const ol = document.createElement('ol');
+    ol.className = 'questions-ordered-list';
+    items.forEach(qText => {
+      const li = document.createElement('li');
+      li.textContent = qText;
+      ol.appendChild(li);
+    });
+    box.appendChild(ol);
+  }
+
+  document.addEventListener('DOMContentLoaded', formatAssignmentPrompt);
 
   function handleFileSelected(input) {
     if (input.files && input.files[0]) {
