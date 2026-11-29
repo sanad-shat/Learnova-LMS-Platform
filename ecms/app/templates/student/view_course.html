@@ -1,16 +1,13 @@
 {% extends 'student/base.html' %}
-{% block title %}{{ course.name }} | Learnova Student{% endblock %}
+{% block title %}{{ assignment.title }} | Assignment Submission{% endblock %}
 
 {% block content %}
-<!-- تضمين مكتبة PptxGenJS لتوليد وتنزيل ملفات PowerPoint كاحتياط -->
-<script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
-
 <style>
   :root {
     --primary: #4f46e5;
     --primary-hover: #4338ca;
     --primary-soft: rgba(79, 70, 229, 0.08);
-    --primary-light: #eef2ff;
+    --primary-border: rgba(79, 70, 229, 0.2);
     --slate-900: #0f172a;
     --slate-800: #1e293b;
     --slate-700: #334155;
@@ -21,649 +18,808 @@
     --slate-100: #f1f5f9;
     --slate-50: #f8fafc;
     --success: #10b981;
-    --success-soft: #ecfdf5;
-    --amber: #f59e0b;
-    --amber-soft: #fffbeb;
-    --purple: #8b5cf6;
-    --purple-soft: #f5f3ff;
+    --danger: #ef4444;
   }
 
-  .course-view-shell {
+  .submission-page-shell {
     width: 100% !important;
-    max-width: 100% !important;
-    display: flex;
-    flex-direction: column;
-    gap: 24px;
+    max-width: 1380px;
+    margin: 0 auto;
+    padding: 24px 20px 60px;
     box-sizing: border-box;
+    font-family: inherit;
   }
 
-  /* 1. Course Hero Banner */
-  .course-view-banner {
-    background: linear-gradient(135deg, #1e1b4b 0%, #312e81 60%, #4338ca 100%);
-    border-radius: 20px;
-    padding: 30px 34px;
-    color: #ffffff;
+  .top-action-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    position: relative;
-    overflow: hidden;
-    box-shadow: 0 10px 25px -5px rgba(49, 46, 129, 0.25);
+    flex-wrap: wrap;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--slate-200);
   }
 
-  .banner-details-left {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .course-code-pill {
-    background: rgba(255, 255, 255, 0.18);
-    color: #ffffff;
-    font-size: 0.74rem;
+  .header-titles h5 {
+    font-size: 0.75rem;
     font-weight: 800;
-    padding: 3px 10px;
-    border-radius: 6px;
-    width: fit-content;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--primary);
+    margin: 0 0 6px;
   }
 
-  .course-view-banner h1 {
+  .header-titles h1 {
     font-size: 1.85rem;
     font-weight: 800;
-    margin: 4px 0 2px;
-    letter-spacing: -0.02em;
+    color: var(--slate-900);
+    letter-spacing: -0.025em;
+    margin: 0 0 4px;
   }
 
-  .instructor-badge-banner {
-    color: #c7d2fe;
+  .header-titles p {
     font-size: 0.88rem;
+    color: var(--slate-500);
+    margin: 0;
     display: flex;
     align-items: center;
     gap: 8px;
   }
 
-  .banner-progress-box {
-    background: rgba(255, 255, 255, 0.12);
-    backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    padding: 14px 22px;
-    border-radius: 16px;
-    width: 180px;
-    text-align: right;
-  }
-
-  .banner-progress-box .txt-num {
-    font-size: 1.7rem;
-    font-weight: 800;
-    color: #ffffff;
-    line-height: 1;
-  }
-
-  .banner-progress-box .txt-lbl {
-    font-size: 0.72rem;
+  .btn-nav-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.86rem;
     font-weight: 700;
-    text-transform: uppercase;
-    color: #c7d2fe;
-    margin-bottom: 6px;
+    color: var(--slate-700);
+    background: #ffffff;
+    border: 1.5px solid var(--slate-200);
+    padding: 8px 16px;
+    border-radius: 10px;
+    text-decoration: none;
+    transition: all 0.2s ease;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
   }
 
-  .banner-progress-bar {
-    width: 100%;
-    height: 6px;
-    background: rgba(255, 255, 255, 0.2);
-    border-radius: 999px;
-    overflow: hidden;
+  .btn-nav-back:hover {
+    background: var(--slate-50);
+    border-color: var(--slate-300);
+    color: var(--slate-900);
+    transform: translateX(-2px);
   }
 
-  .banner-progress-fill {
-    height: 100%;
-    background: #10b981;
-    border-radius: 999px;
-    transition: width 0.4s ease;
-  }
-
-  /* 2. Top Analytics Grid */
-  .course-analytics-grid {
+  .submission-grid {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 16px;
+    grid-template-columns: 380px 1fr;
+    gap: 24px;
+    align-items: start;
   }
 
-  .analytic-stat-card {
+  /* Card 1: Details Sidebar */
+  .details-sidebar-card {
     background: #ffffff;
     border: 1px solid var(--slate-200);
-    border-radius: 16px;
-    padding: 16px 20px;
+    border-radius: 18px;
+    padding: 26px;
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.03);
     display: flex;
-    align-items: center;
-    gap: 16px;
-    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.02);
+    flex-direction: column;
+    gap: 20px;
   }
 
-  .stat-icon-wrapper {
-    width: 46px;
-    height: 46px;
-    border-radius: 12px;
+  .sidebar-icon-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .sidebar-icon-box {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, var(--primary), #818cf8);
+    color: #ffffff;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 1.15rem;
-    flex-shrink: 0;
-  }
-
-  .stat-units { background: #ede9fe; color: var(--purple); }
-  .stat-assignments { background: #e0e7ff; color: var(--primary); }
-  .stat-quizzes { background: #ecfdf5; color: var(--success); }
-  .stat-grade { background: #fef3c7; color: var(--amber); }
-
-  .stat-info-txt {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .stat-info-txt .val {
     font-size: 1.25rem;
+    box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);
+  }
+
+  .sidebar-header-text h3 {
+    margin: 0;
+    font-size: 1.15rem;
     font-weight: 800;
     color: var(--slate-900);
-    line-height: 1.2;
   }
 
-  .stat-info-txt .lbl {
-    font-size: 0.72rem;
-    font-weight: 700;
-    text-transform: uppercase;
+  .sidebar-header-text span {
+    font-size: 0.8rem;
     color: var(--slate-400);
   }
 
-  /* 3. Content Modules */
-  .module-section-box {
-    background: #ffffff;
+  .assignment-prompt-box {
+    background: var(--slate-50);
     border: 1px solid var(--slate-200);
-    border-radius: 20px;
-    padding: 26px 30px;
-    box-shadow: 0 2px 14px rgba(15, 23, 42, 0.03);
+    border-radius: 12px;
+    padding: 14px 16px;
+    font-size: 0.88rem;
+    color: var(--slate-700);
+    line-height: 1.6;
+  }
+
+  .prompt-intro-banner {
+    font-size: 0.8rem;
+    font-weight: 800;
+    color: var(--primary);
+    background: var(--primary-soft);
+    border: 1px solid var(--primary-border);
+    padding: 7px 11px;
+    border-radius: 8px;
+    margin-bottom: 12px;
+  }
+
+  .questions-ordered-list {
+    margin: 0;
+    padding-inline-start: 20px;
     display: flex;
     flex-direction: column;
-    gap: 18px;
-  }
-
-  .module-header-title {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid var(--slate-100);
-    padding-bottom: 14px;
-  }
-
-  .module-header-title h2 {
-    margin: 0;
-    font-size: 1.2rem;
-    font-weight: 800;
-    color: var(--slate-900);
-    display: flex;
-    align-items: center;
     gap: 10px;
   }
 
-  .items-stack-list {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+  .questions-ordered-list li {
+    background: #ffffff;
+    border: 1px solid var(--slate-200);
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 0.85rem;
+    color: var(--slate-800);
+    line-height: 1.5;
   }
 
-  .single-item-row {
-    background: var(--slate-50);
-    border: 1px solid var(--slate-200);
-    border-radius: 14px;
-    padding: 16px 20px;
+  .teacher-attachment-card {
+    background: var(--primary-soft);
+    border: 1px solid var(--primary-border);
+    border-radius: 12px;
+    padding: 13px 15px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    transition: all 0.2s ease;
+    gap: 12px;
+    flex-wrap: wrap;
   }
 
-  .single-item-row:hover {
+  .teacher-attachment-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .teacher-attachment-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
     background: #ffffff;
-    border-color: #cbd5e1;
-    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.04);
+    color: var(--primary);
+    border: 1px solid var(--primary-border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1rem;
+    flex-shrink: 0;
   }
 
-  .single-item-row.is-completed {
-    border-left: 4px solid var(--success);
+  .teacher-attachment-text {
+    min-width: 0;
   }
 
-  .item-main-details {
+  .teacher-attachment-label {
+    font-size: 0.74rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--primary);
+    margin-bottom: 2px;
+  }
+
+  .teacher-attachment-name {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--slate-800);
+    word-break: break-word;
+  }
+
+  .btn-download-material {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 13px;
+    border-radius: 9px;
+    background: var(--primary);
+    color: #ffffff;
+    font-size: 0.8rem;
+    font-weight: 700;
+    text-decoration: none;
+    transition: all 0.2s ease;
+    flex-shrink: 0;
+  }
+
+  .btn-download-material:hover {
+    background: var(--primary-hover);
+    color: #ffffff;
+  }
+
+  .metadata-list {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 10px;
   }
 
-  .item-main-details h3 {
-    margin: 0;
-    font-size: 0.98rem;
-    font-weight: 800;
-    color: var(--slate-900);
+  .meta-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #ffffff;
+    border: 1px solid var(--slate-100);
+    font-size: 0.84rem;
+  }
+
+  .meta-row .label {
+    color: var(--slate-500);
+    font-weight: 600;
     display: flex;
     align-items: center;
     gap: 8px;
   }
 
-  .item-main-details p {
-    margin: 0;
-    font-size: 0.84rem;
-    color: var(--slate-500);
+  .meta-row .val {
+    font-weight: 700;
+    color: var(--slate-800);
   }
 
-  .item-meta-sub {
-    font-size: 0.76rem;
-    color: var(--slate-400);
+  .pill-type {
+    background: #f1f5f9;
+    color: var(--slate-700);
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+
+  /* Card 2: Main Submission Workspace */
+  .submission-main-card {
+    background: #ffffff;
+    border: 1px solid var(--slate-200);
+    border-radius: 18px;
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.03);
+    overflow: hidden;
+  }
+
+  .card-top-header {
+    padding: 20px 28px;
+    border-bottom: 1px solid var(--slate-200);
+    background: #ffffff;
     display: flex;
+    justify-content: space-between;
     align-items: center;
-    gap: 12px;
-    margin-top: 2px;
   }
 
-  /* Actions Cluster */
-  .item-actions-cluster {
+  .card-top-header h2 {
+    font-size: 1.15rem;
+    font-weight: 800;
+    color: var(--slate-900);
+    margin: 0;
     display: flex;
     align-items: center;
     gap: 10px;
-    flex-shrink: 0;
   }
 
-  .btn-download-file {
-    background: #ffffff;
-    color: var(--slate-700);
-    border: 1px solid var(--slate-200);
-    padding: 8px 14px;
-    border-radius: 10px;
-    font-size: 0.82rem;
-    font-weight: 700;
-    text-decoration: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    transition: all 0.2s ease;
-    cursor: pointer;
-  }
-
-  .btn-download-file:hover {
-    background: var(--slate-100);
+  .card-top-header h2 i {
     color: var(--primary);
   }
 
-  .btn-toggle-done {
+  .form-body-wrapper {
+    padding: 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
+
+  .input-label-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+
+  .input-label-row label {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--slate-800);
+  }
+
+  .text-helper-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .btn-insert-numbers {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--primary-border);
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-insert-numbers:hover {
+    background: var(--primary);
+    color: #ffffff;
+  }
+
+  .text-counter-badge {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--slate-400);
+  }
+
+  .submission-textarea {
+    width: 100%;
+    min-height: 180px;
+    border: 1.5px solid var(--slate-200);
+    border-radius: 12px;
+    padding: 16px;
+    font-size: 0.92rem;
+    color: var(--slate-800);
+    background: var(--slate-50);
+    box-sizing: border-box;
+    outline: none;
+    resize: vertical;
+    line-height: 1.6;
+    transition: all 0.2s ease;
+    font-family: inherit;
+  }
+
+  .submission-textarea:focus {
+    border-color: var(--primary);
+    background: #ffffff;
+    box-shadow: 0 0 0 4px var(--primary-soft);
+  }
+
+  /* File Dropzone */
+  .dropzone-container {
+    border: 2px dashed var(--slate-300);
+    border-radius: 14px;
+    padding: 32px 20px;
+    text-align: center;
+    background: var(--slate-50);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    position: relative;
+  }
+
+  .dropzone-container:hover, .dropzone-container.dragover {
+    border-color: var(--primary);
+    background: #fafbff;
+  }
+
+  .dropzone-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+    background: #ffffff;
+    color: var(--primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.3rem;
+    margin: 0 auto 12px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  }
+
+  .dropzone-title {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: var(--slate-800);
+    margin-bottom: 4px;
+  }
+
+  .dropzone-subtitle {
+    font-size: 0.78rem;
+    color: var(--slate-400);
+  }
+
+  .file-hidden-input {
+    position: absolute;
+    top: 0; left: 0; width: 100%; height: 100%;
+    opacity: 0;
+    cursor: pointer;
+  }
+
+  /* Selected File Preview Strip */
+  .file-preview-strip {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    background: #ffffff;
+    border: 1.5px solid var(--slate-200);
+    border-radius: 12px;
+    padding: 12px 18px;
+    margin-top: 10px;
+  }
+
+  .file-info-col {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .file-type-icon {
+    color: var(--primary);
+    font-size: 1.25rem;
+  }
+
+  .file-text-meta strong {
+    display: block;
+    font-size: 0.88rem;
+    color: var(--slate-900);
+  }
+
+  .file-text-meta span {
+    font-size: 0.75rem;
+    color: var(--slate-400);
+  }
+
+  .btn-remove-file {
+    background: none;
+    border: none;
+    color: var(--danger);
+    font-size: 1rem;
+    cursor: pointer;
+    padding: 6px;
+    border-radius: 6px;
+    transition: background 0.15s ease;
+  }
+
+  .btn-remove-file:hover {
+    background: #fee2e2;
+  }
+
+  /* Footer Controls */
+  .card-footer-controls {
+    padding: 18px 28px;
+    border-top: 1px solid var(--slate-200);
+    background: var(--slate-50);
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .btn-cancel-act {
+    padding: 10px 20px;
+    border-radius: 10px;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--slate-600);
+    text-decoration: none;
+    transition: all 0.15s ease;
+  }
+
+  .btn-cancel-act:hover {
+    color: var(--slate-900);
+    background: var(--slate-200);
+  }
+
+  .btn-submit-action {
     background: var(--primary);
     color: #ffffff;
     border: none;
-    padding: 8px 16px;
+    padding: 11px 26px;
     border-radius: 10px;
-    font-size: 0.82rem;
+    font-size: 0.9rem;
     font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    box-shadow: 0 4px 14px rgba(79, 70, 229, 0.25);
     transition: all 0.2s ease;
   }
 
-  .btn-toggle-done:hover {
+  .btn-submit-action:hover {
     background: var(--primary-hover);
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px rgba(79, 70, 229, 0.35);
   }
 
-  .btn-toggle-done.done {
-    background: var(--success);
-  }
-
-  .btn-action-primary {
-    background: var(--primary);
-    color: #ffffff;
-    text-decoration: none;
-    padding: 9px 18px;
-    border-radius: 10px;
-    font-size: 0.84rem;
-    font-weight: 800;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    transition: all 0.2s ease;
-  }
-
-  .btn-action-primary:hover {
-    background: var(--primary-hover);
-  }
-
-  .badge-done-tag {
-    background: var(--success-soft);
-    color: var(--success);
-    font-size: 0.76rem;
-    font-weight: 800;
-    padding: 3px 8px;
-    border-radius: 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  @media (max-width: 900px) {
-    .course-analytics-grid {
-      grid-template-columns: repeat(2, 1fr);
-    }
-    .course-view-banner {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 16px;
-    }
-    .banner-progress-box {
-      width: 100%;
-      text-align: left;
-    }
+  @media (max-width: 992px) {
+    .submission-grid { grid-template-columns: 1fr; }
   }
 
   @media (max-width: 640px) {
-    .single-item-row {
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 14px;
-    }
-    .item-actions-cluster {
-      width: 100%;
-      justify-content: flex-end;
-    }
+    .submission-page-shell { padding: 16px 12px 40px !important; }
+    .top-action-bar { flex-direction: column; align-items: stretch; }
+    .btn-nav-back { justify-content: center; }
+    .card-footer-controls { flex-direction: column-reverse; }
+    .btn-submit-action, .btn-cancel-act { width: 100%; justify-content: center; text-align: center; }
   }
 </style>
 
-<div class="course-view-shell">
-
-  <!-- 1. Course Header Banner -->
-  <div class="course-view-banner">
-    <div class="banner-details-left">
-      <span class="course-code-pill">{{ course.code or 'BSAI 1211' }}</span>
-      <h1>{{ course.name or 'Programming (1)' }}</h1>
-      <div class="instructor-badge-banner">
-        <i class="fa-solid fa-chalkboard-user"></i>
-        <span>Instructor: {{ teacher.name_person or teacher.username if teacher else 'Lecturer: Aya Ali' }}</span>
-      </div>
+<div class="submission-page-shell">
+  <!-- Top Navigation Bar -->
+  <div class="top-action-bar">
+    <div class="header-titles">
+      <h5>ASSIGNMENT SUBMISSION</h5>
+      <h1>{{ assignment.title }}</h1>
+      <p>
+        <span><i class="fa-solid fa-book-bookmark"></i> {{ assignment.course.name if assignment.course else 'Course Workspace' }}</span>
+        <span>•</span>
+        <span><i class="fa-regular fa-clock"></i> Due: {{ assignment.due_date.strftime('%d %b %Y, %H:%M') if assignment.due_date and assignment.due_date.strftime is defined else 'No deadline' }}</span>
+      </p>
     </div>
-
-    <div class="banner-progress-box">
-      <div class="txt-lbl">Overall Progress</div>
-      <div class="txt-num">{{ progress.percent if progress is mapping else progress }}%</div>
-      <div class="banner-progress-bar">
-        <div class="banner-progress-fill" style="width: {{ progress.percent if progress is mapping else progress }}%;"></div>
-      </div>
+    <div>
+      <a href="/student/courses/{{ assignment.course_id }}" class="btn-nav-back">
+        <i class="fa-solid fa-arrow-left"></i> Back to Course
+      </a>
     </div>
   </div>
 
-  <!-- 2. Course Analytics 4-Grid -->
-  <div class="course-analytics-grid">
-    <div class="analytic-stat-card">
-      <div class="stat-icon-wrapper stat-units">
-        <i class="fa-solid fa-layer-group"></i>
+  <div class="submission-grid">
+    <!-- Left Column: Details -->
+    <div class="details-sidebar-card">
+      <div class="sidebar-icon-header">
+        <div class="sidebar-icon-box">
+          <i class="fa-solid fa-file-lines"></i>
+        </div>
+        <div class="sidebar-header-text">
+          <h3>Assignment Details</h3>
+          <span>Instructions &amp; Deadlines</span>
+        </div>
       </div>
-      <div class="stat-info-txt">
-        <span class="val">{{ completed_unit_ids|length if completed_unit_ids else 0 }}/{{ course.units|length if course.units else 8 }}</span>
-        <span class="lbl">Units Completed</span>
+
+      <div class="assignment-prompt-box" id="assignmentPromptBox" data-raw-description="{{ (assignment.description or 'Please review the tasks and instructions provided by your instructor and upload your completed solution.')|e }}">
+        {{ assignment.description or 'Please review the tasks and instructions provided by your instructor and upload your completed solution.' }}
+      </div>
+
+      {% if has_attachment %}
+      <div class="teacher-attachment-card">
+        <div class="teacher-attachment-meta">
+          <div class="teacher-attachment-icon">
+            <i class="fa-solid fa-file-word"></i>
+          </div>
+          <div class="teacher-attachment-text">
+            <div class="teacher-attachment-label">Assignment Questions File</div>
+            <div class="teacher-attachment-name">{{ attachment_name or 'Attached Assignment File' }}</div>
+          </div>
+        </div>
+        <a href="{{ url_for('teachers.assignment_attachment', assignment_id=assignment.id) }}" class="btn-download-material">
+          <i class="fa-solid fa-download"></i> Download File
+        </a>
+      </div>
+      {% endif %}
+
+      <div class="metadata-list">
+        <div class="meta-row">
+          <span class="label"><i class="fa-solid fa-graduation-cap"></i> Course</span>
+          <span class="val">{{ assignment.course.name if assignment.course else 'Course' }}</span>
+        </div>
+        <div class="meta-row">
+          <span class="label"><i class="fa-solid fa-tag"></i> Type</span>
+          <span class="val pill-type">{{ (assignment.assignment_type or 'Homework')|capitalize }}</span>
+        </div>
+        <div class="meta-row">
+          <span class="label"><i class="fa-regular fa-calendar"></i> Start</span>
+          <span class="val">{{ assignment.start_date.strftime('%d %b %Y') if assignment.start_date and assignment.start_date.strftime is defined else '—' }}</span>
+        </div>
+        <div class="meta-row">
+          <span class="label"><i class="fa-solid fa-hourglass-end"></i> Deadline</span>
+          <span class="val" style="color: var(--primary);">{{ assignment.due_date.strftime('%d %b %Y, %H:%M') if assignment.due_date and assignment.due_date.strftime is defined else 'Open' }}</span>
+        </div>
       </div>
     </div>
 
-    <div class="analytic-stat-card">
-      <div class="stat-icon-wrapper stat-assignments">
-        <i class="fa-solid fa-clipboard-check"></i>
+    <!-- Right Column: Submission Form -->
+    <div class="submission-main-card">
+      <div class="card-top-header">
+        <h2><i class="fa-solid fa-paper-plane"></i> Your Submission</h2>
+        <span style="font-size: 0.8rem; font-weight: 600; color: var(--slate-400);">Official Student Record</span>
       </div>
-      <div class="stat-info-txt">
-        {% set submitted_assigns = assignments|selectattr('submitted')|list|length if assignments else 0 %}
-        <span class="val">{{ submitted_assigns }}/{{ assignments|length if assignments else 2 }}</span>
-        <span class="lbl">Assignments</span>
-      </div>
-    </div>
 
-    <div class="analytic-stat-card">
-      <div class="stat-icon-wrapper stat-quizzes">
-        <i class="fa-solid fa-circle-question"></i>
-      </div>
-      <div class="stat-info-txt">
-        {% set attempted_quizzes = quizzes|selectattr('attempted')|list|length if quizzes else 0 %}
-        <span class="val">{{ attempted_quizzes }}/{{ quizzes|length if quizzes else 3 }}</span>
-        <span class="lbl">Quizzes Taken</span>
-      </div>
-    </div>
-
-    <div class="analytic-stat-card">
-      <div class="stat-icon-wrapper stat-grade">
-        <i class="fa-solid fa-chart-line"></i>
-      </div>
-      <div class="stat-info-txt">
-        <span class="val">{{ '%.1f'|format(final_grade or 0.0) }}%</span>
-        <span class="lbl">Final Result</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- 3. Learning Units Module -->
-  <div class="module-section-box">
-    <div class="module-header-title">
-      <h2><i class="fa-solid fa-book-open" style="color:var(--primary);"></i> Learning Units</h2>
-      <span style="font-size:0.8rem; color:var(--slate-400); font-weight:700;">{{ course.units|length if course.units else 0 }} Modules</span>
-    </div>
-
-    <div class="items-stack-list">
-      {% if course.units %}
-        {% for u in course.units %}
-        {% set is_done = u.id in completed_unit_ids %}
-        <div class="single-item-row {{ 'is-completed' if is_done else '' }}">
-          <div class="item-main-details">
-            <h3>
-              {{ u.title }}
-              {% if is_done %}
-                <span class="badge-done-tag"><i class="fa-solid fa-circle-check"></i> Completed</span>
-              {% endif %}
-            </h3>
-            <p>{{ u.description or 'Learning material for this unit.' }}</p>
+      <form method="POST" action="" enctype="multipart/form-data" id="submissionForm">
+        <div class="form-body-wrapper">
+          <!-- Text Input Section -->
+          <div>
+            <div class="input-label-row">
+              <label for="submissionText">Submission Text</label>
+              <div class="text-helper-tools">
+                <button type="button" class="btn-insert-numbers" id="insertQuestionNumbersBtn" onclick="insertQuestionNumbers()" style="display: none;">
+                  <i class="fa-solid fa-list-ol"></i> Insert Question Numbers
+                </button>
+                <span class="text-counter-badge" id="charCounter">{{ (submission.submission_text or '')|length }} characters</span>
+              </div>
+            </div>
+            <textarea
+              name="submission_text"
+              id="submissionText"
+              class="submission-textarea"
+              placeholder="Write your detailed answer, notes, or explanations here..."
+              oninput="updateCharCount(this)"
+            >{{ submission.submission_text if submission and submission.submission_text else '' }}</textarea>
           </div>
 
-          <div class="item-actions-cluster">
-            <!-- رابط التحميل المباشر لملف السلايدات الأصلي من قاعدة بيانات Neon -->
-            <a href="{{ url_for('students.download_unit_file', unit_id=u.id) }}" class="btn-download-file">
-              <i class="fa-solid fa-file-powerpoint" style="color: #ea580c;"></i> Download Material
-            </a>
+          <!-- File Upload Section (Drag & Drop) -->
+          <div>
+            <div class="input-label-row">
+              <label>Attach File (Optional)</label>
+              <span class="text-counter-badge">PDF, Word, Images, ZIP</span>
+            </div>
 
-            <!-- زر التبديل بين مكتمل وغير مكتمل -->
-            <form method="POST" action="{{ url_for('students.toggle_unit', unit_id=u.id) }}" style="margin:0;">
-              <button type="submit" class="btn-toggle-done {{ 'done' if is_done else '' }}">
-                <i class="fa-solid {{ 'fa-rotate-left' if is_done else 'fa-check' }}"></i>
-                {{ 'Mark Incomplete' if is_done else 'Mark Complete' }}
+            <div class="dropzone-container" id="dropzoneBox">
+              <input type="file" name="submission_file" id="fileInput" class="file-hidden-input" onchange="handleFileSelected(this)">
+              <div class="dropzone-icon">
+                <i class="fa-solid fa-cloud-arrow-up"></i>
+              </div>
+              <div class="dropzone-title">Click to browse or drag &amp; drop your document here</div>
+              <div class="dropzone-subtitle">Supported formats: PDF, DOC, DOCX, ZIP, PNG, JPG (Max 25MB)</div>
+            </div>
+
+            <!-- Selected File Badge -->
+            <div class="file-preview-strip" id="filePreviewStrip">
+              <div class="file-info-col">
+                <i class="fa-solid fa-file-zipper file-type-icon" id="fileIcon"></i>
+                <div class="file-text-meta">
+                  <strong id="previewFileName">filename.pdf</strong>
+                  <span id="previewFileSize">0 KB</span>
+                </div>
+              </div>
+              <button type="button" class="btn-remove-file" onclick="removeAttachedFile()" title="Remove file">
+                <i class="fa-solid fa-trash-can"></i>
               </button>
-            </form>
-          </div>
-        </div>
-        {% endfor %}
-      {% else %}
-        <p style="color:var(--slate-400); font-size:0.88rem; margin:0;">No units available yet.</p>
-      {% endif %}
-    </div>
-  </div>
-
-  <!-- 4. Assignments Module -->
-  <div class="module-section-box">
-    <div class="module-header-title">
-      <h2><i class="fa-solid fa-list-check" style="color:var(--primary);"></i> Course Assignments</h2>
-      <span style="font-size:0.8rem; color:var(--slate-400); font-weight:700;">{{ assignments|length if assignments else 0 }} Tasks</span>
-    </div>
-
-    <div class="items-stack-list">
-      {% if assignments %}
-        {% for a_item in assignments %}
-        {% set a = a_item.assignment %}
-        <div class="single-item-row {{ 'is-completed' if a_item.submitted else '' }}">
-          <div class="item-main-details">
-            <h3>{{ a.title }}</h3>
-            <p>{{ a.description or 'Course assignment instructions and criteria.' }}</p>
-            <div class="item-meta-sub">
-              <span><i class="fa-regular fa-calendar"></i> Due: {{ a.due_date.strftime('%d %b %Y, %H:%M') if a.due_date and a.due_date.strftime is defined else 'No Deadline' }}</span>
-              {% if a_item.submitted %}
-                <span class="badge-done-tag"><i class="fa-solid fa-check-double"></i> Submitted</span>
-              {% endif %}
             </div>
           </div>
-
-          <div class="item-actions-cluster">
-            {% if a_item.submitted %}
-              <a href="{{ url_for('students.edit_submission', submission_id=a_item.submission_id) }}" class="btn-download-file">
-                <i class="fa-solid fa-pen-to-square"></i> Edit Submission
-              </a>
-            {% else %}
-              <a href="{{ url_for('students.submit_assignment', assignment_id=a.id) }}" class="btn-action-primary">
-                <i class="fa-solid fa-upload"></i> Submit Assignment
-              </a>
-            {% endif %}
-          </div>
         </div>
-        {% endfor %}
-      {% else %}
-        <p style="color:var(--slate-400); font-size:0.88rem; margin:0;">No assignments listed for this course yet.</p>
-      {% endif %}
-    </div>
-  </div>
 
-  <!-- 5. Quizzes Module -->
-  <div class="module-section-box">
-    <div class="module-header-title">
-      <h2><i class="fa-solid fa-clipboard-question" style="color:var(--primary);"></i> Quizzes</h2>
-      <span style="font-size:0.8rem; color:var(--slate-400); font-weight:700;">{{ quizzes|length if quizzes else 0 }} Assessments</span>
-    </div>
-
-    <div class="items-stack-list">
-      {% if quizzes %}
-        {% for q_item in quizzes %}
-        {% set q = q_item.quiz %}
-        <div class="single-item-row {{ 'is-completed' if q_item.attempted else '' }}">
-          <div class="item-main-details">
-            <h3>{{ q.title }}</h3>
-            <p>{{ q.description or 'Timed interactive quiz.' }}</p>
-            <div class="item-meta-sub">
-              <span><i class="fa-regular fa-clock"></i> Closes: {{ q.end_date.strftime('%d %b %Y, %H:%M') if q.end_date and q.end_date.strftime is defined else 'Open' }}</span>
-              {% if q_item.attempted %}
-                <span class="badge-done-tag"><i class="fa-solid fa-star"></i> Score: {{ q_item.score }}/{{ q_item.total }}</span>
-              {% endif %}
-            </div>
-          </div>
-
-          <div class="item-actions-cluster">
-            {% if q_item.attempted %}
-              <a href="{{ url_for('students.quiz_results', quiz_id=q.id) }}" class="btn-download-file">
-                <i class="fa-solid fa-chart-bar"></i> View Results
-              </a>
-            {% else %}
-              <a href="{{ url_for('students.take_quiz', quiz_id=q.id) }}" class="btn-action-primary">
-                <i class="fa-solid fa-play"></i> Take Quiz
-              </a>
-            {% endif %}
-          </div>
+        <div class="card-footer-controls">
+          <a href="/student/courses/{{ assignment.course_id }}" class="btn-cancel-act">Cancel</a>
+          <button type="submit" class="btn-submit-action">
+            <i class="fa-solid fa-arrow-up-from-bracket"></i> Submit Assignment
+          </button>
         </div>
-        {% endfor %}
-      {% else %}
-        <p style="color:var(--slate-400); font-size:0.88rem; margin:0;">No quizzes published for this course yet.</p>
-      {% endif %}
+      </form>
     </div>
   </div>
-
-  <!-- 6. Exams & Assessments Module -->
-  <div class="module-section-box">
-    <div class="module-header-title">
-      <h2><i class="fa-solid fa-graduation-cap" style="color:var(--primary);"></i> Exams & Formal Assessments</h2>
-    </div>
-
-    <div class="items-stack-list">
-      {% if exams %}
-        {% for e_item in exams %}
-        {% set ex = e_item.exam %}
-        <div class="single-item-row {{ 'is-completed' if e_item.taken else '' }}">
-          <div class="item-main-details">
-            <h3>{{ ex.title }}</h3>
-            <p>{{ ex.description or 'Official course examination.' }}</p>
-            <div class="item-meta-sub">
-              <span><i class="fa-solid fa-calendar-check"></i> Available: {{ ex.start_date.strftime('%d %b, %H:%M') if ex.start_date and ex.start_date.strftime is defined else 'TBA' }}</span>
-              <span>Total Score: {{ ex.total_score }}</span>
-              {% if e_item.taken %}
-                <span class="badge-done-tag"><i class="fa-solid fa-check"></i> Graded: {{ e_item.score }}/{{ ex.total_score }}</span>
-              {% endif %}
-            </div>
-          </div>
-
-          <div class="item-actions-cluster">
-            {% if e_item.taken %}
-              <a href="{{ url_for('students.exam_results', exam_id=ex.id) }}" class="btn-download-file">
-                <i class="fa-solid fa-square-poll-vertical"></i> Exam Results
-              </a>
-            {% else %}
-              <a href="{{ url_for('students.take_exam', exam_id=ex.id) }}" class="btn-action-primary">
-                <i class="fa-solid fa-pen-nib"></i> Take Exam
-              </a>
-            {% endif %}
-          </div>
-        </div>
-        {% endfor %}
-      {% else %}
-        <p style="color:var(--slate-400); font-size:0.88rem; margin:0;">No formal exams scheduled at this time.</p>
-      {% endif %}
-    </div>
-  </div>
-
-  <!-- 7. Certificate of Completion Box -->
-  <div class="module-section-box">
-    <div class="single-item-row" style="background:#ffffff; border:none; padding:0;">
-      <div class="item-main-details">
-        <h3 style="font-size:1.15rem;"><i class="fa-solid fa-award" style="color:var(--amber);"></i> Certificate of Completion</h3>
-        <p>Complete all course learning units, assignments, and achieve at least 60% in final grading to unlock your verified credential.</p>
-      </div>
-
-      <div class="item-actions-cluster">
-        {% if certificate %}
-          <a href="{{ url_for('students.certificate', course_id=course.id) }}" class="btn-action-primary" style="background:var(--success);">
-            <i class="fa-solid fa-award"></i> View Certificate
-          </a>
-        {% else %}
-          <a href="{{ url_for('students.generate_certificate', course_id=course.id) }}" class="btn-download-file">
-            <i class="fa-solid fa-lock"></i> Check Certificate
-          </a>
-        {% endif %}
-      </div>
-    </div>
-  </div>
-
 </div>
 
 <script>
-  // دالة احتياطية لتوليد ملف Presentation في حال طُلب تنزيل تجريبي محلياً
-  function generateRealPowerPointFile(unitTitle, courseName) {
-    if (typeof PptxGenJS === 'undefined') return;
+  let detectedQuestionCount = 0;
 
-    let pptx = new PptxGenJS();
-    pptx.layout = 'LAYOUT_16x9';
-
-    let slide1 = pptx.addSlide();
-    slide1.background = { color: '0F172A' };
-
-    slide1.addText(courseName, {
-      x: 0.8, y: 1.5, w: '85%', h: 1.0,
-      fontSize: 36, fontFace: 'Segoe UI', color: '818CF8', bold: true
-    });
-
-    slide1.addText(unitTitle + " — Lecture Presentation", {
-      x: 0.8, y: 2.6, w: '85%', h: 0.8,
-      fontSize: 24, fontFace: 'Segoe UI', color: 'FFFFFF', bold: true
-    });
-
-    slide1.addText("Learnova LMS Student Portal  |  Instructor: Lecturer Aya Ali", {
-      x: 0.8, y: 4.8, w: '85%', h: 0.5,
-      fontSize: 14, fontFace: 'Segoe UI', color: '94A3B8'
-    });
-
-    const cleanFileName = (courseName + "_" + unitTitle).replace(/[^a-zA-Z0-9_\u0600-\u06FF]/g, '_');
-    pptx.writeFile({ fileName: cleanFileName + ".pptx" });
+  function updateCharCount(textarea) {
+    const chars = textarea.value.length;
+    document.getElementById('charCounter').textContent = chars + ' character' + (chars !== 1 ? 's' : '');
   }
+
+  function insertQuestionNumbers() {
+    const textarea = document.getElementById('submissionText');
+    if (!textarea || detectedQuestionCount < 2) return;
+
+    const template = Array.from({ length: detectedQuestionCount }, (_, idx) => `${idx + 1}. `).join('\n\n');
+    if (!textarea.value.trim()) {
+      textarea.value = template;
+    } else {
+      textarea.value = textarea.value.trimEnd() + '\n\n' + template;
+    }
+    textarea.focus();
+    updateCharCount(textarea);
+  }
+
+  function formatAssignmentPrompt() {
+    const box = document.getElementById('assignmentPromptBox');
+    if (!box) return;
+
+    const raw = (box.getAttribute('data-raw-description') || '').trim();
+    const match = raw.match(/([\s\S]*?)(?:^|\s)1\.\s+([\s\S]+)/);
+    if (!match) return;
+
+    const introText = match[1].replace(/^[\s\-•]+/, '').trim();
+    const questionsPart = '1. ' + match[2].trim();
+    const items = questionsPart
+      .split(/(?=\s*\d+\.\s+)/)
+      .map(q => q.replace(/^\s*\d+\.\s*/, '').trim())
+      .filter(Boolean);
+
+    if (items.length < 2) return;
+
+    detectedQuestionCount = items.length;
+    const insertBtn = document.getElementById('insertQuestionNumbersBtn');
+    if (insertBtn) {
+      insertBtn.style.display = 'inline-flex';
+    }
+
+    box.innerHTML = '';
+    if (introText) {
+      const introEl = document.createElement('div');
+      introEl.className = 'prompt-intro-banner';
+      introEl.textContent = introText;
+      box.appendChild(introEl);
+    }
+
+    const ol = document.createElement('ol');
+    ol.className = 'questions-ordered-list';
+    items.forEach(qText => {
+      const li = document.createElement('li');
+      li.textContent = qText;
+      ol.appendChild(li);
+    });
+    box.appendChild(ol);
+  }
+
+  document.addEventListener('DOMContentLoaded', formatAssignmentPrompt);
+
+  function handleFileSelected(input) {
+    if (input.files && input.files[0]) {
+      const file = input.files[0];
+      document.getElementById('previewFileName').textContent = file.name;
+
+      const sizeKB = (file.size / 1024).toFixed(1);
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
+      document.getElementById('previewFileSize').textContent = file.size > 1048576 ? sizeMB + ' MB' : sizeKB + ' KB';
+
+      const ext = file.name.split('.').pop().toLowerCase();
+      const icon = document.getElementById('fileIcon');
+      if (['pdf'].includes(ext)) {
+        icon.className = 'fa-solid fa-file-pdf file-type-icon';
+        icon.style.color = '#ef4444';
+      } else if (['doc', 'docx'].includes(ext)) {
+        icon.className = 'fa-solid fa-file-word file-type-icon';
+        icon.style.color = '#2563eb';
+      } else if (['png', 'jpg', 'jpeg'].includes(ext)) {
+        icon.className = 'fa-solid fa-file-image file-type-icon';
+        icon.style.color = '#10b981';
+      } else {
+        icon.className = 'fa-solid fa-file-zipper file-type-icon';
+        icon.style.color = '#6366f1';
+      }
+
+      document.getElementById('filePreviewStrip').style.display = 'flex';
+      document.getElementById('dropzoneBox').style.display = 'none';
+    }
+  }
+
+  function removeAttachedFile() {
+    const input = document.getElementById('fileInput');
+    input.value = '';
+    document.getElementById('filePreviewStrip').style.display = 'none';
+    document.getElementById('dropzoneBox').style.display = 'block';
+  }
+
+  const dropzone = document.getElementById('dropzoneBox');
+  ['dragenter', 'dragover'].forEach(eventName => {
+    dropzone.addEventListener(eventName, (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    }, false);
+  });
+
+  ['dragleave', 'drop'].forEach(eventName => {
+    dropzone.addEventListener(eventName, (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+    }, false);
+  });
 </script>
 {% endblock %}
