@@ -657,10 +657,27 @@
       height: 14px;
     }
 
-    /* Compact footer spacing on login viewport */
     .learnova-site-footer {
-      margin-top: 12px !important;
-      padding: 11px 16px !important;
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      max-width: 960px;
+      margin-top: 12px;
+      padding: 11px 16px;
+      border-radius: 16px;
+      border: 1px solid var(--card-ring);
+      background: var(--card-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      text-align: center;
+    }
+
+    .learnova-site-footer p {
+      margin: 0 auto;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-align: center;
     }
 
     @media (max-width: 860px) {
@@ -851,6 +868,10 @@
       </div>
     </div>
   </main>
+
+  <footer class="learnova-site-footer">
+    <p>&copy; 2026 Learnova LMS. All rights reserved. | Developed by Eng. Sanad Shat</p>
+  </footer>
 
   <script>
     const htmlRoot = document.documentElement;
