@@ -1,1788 +1,1020 @@
-import os
-import uuid
-from datetime import datetime, timezone
-
-from PIL import Image, ImageDraw, ImageFont
-from flask import (
-    Blueprint,
-    flash,
-    jsonify,
-    redirect,
-    render_template,
-    request,
-    send_from_directory,
-    session,
-    url_for,
-)
-from flask_login import current_user, login_required, login_user, logout_user
-from sqlalchemy.orm import joinedload
-from werkzeug.utils import secure_filename
-
-from app import db, login_manager
+from flask import Blueprint, render_template, request, redirect, url_for, flash, current_app, json, send_file
+from flask_login import login_user, logout_user, login_required, current_user
 from app.models import (
+    User,
+    Course,
+    Quiz,
+    Exam,
+    Submission,
+    Grade,
     Activity,
     Assignment,
-    Certificate,
-    Course,
     Enrollment,
-    Exam,
-    ExamQuestion,
-    Grade,
-    Notification,
-    Quiz,
     QuizQuestion,
-    Submission,
+    ExamQuestion,
+    get_question_answer,
     Unit,
-    User,
+    UnitCompletion,
+    Notification,
+    Certificate
 )
-from app.services import (
-    course_progress,
-    final_grade,
-    issue_certificate,
-    notify_course_students,
-)
+from app import db
+from datetime import datetime, timezone
+import os
+import io
+import uuid
+from werkzeug.utils import secure_filename
+from app.utils import check_answer
+from app.services import course_progress, final_grade, issue_certificate
 
-try:
-    from app.models import StudentActivity
-except ImportError:
-    StudentActivity = None
-
-teachers_bp = Blueprint("teachers", __name__, url_prefix="/teacher")
-
-if os.environ.get("VERCEL"):
-    UPLOAD_FOLDER = "/tmp/uploads"
-else:
-    UPLOAD_FOLDER = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
-    )
-
-ACTIVE_UPLOAD_DIR = "/tmp/uploads" if os.environ.get("VERCEL") else UPLOAD_FOLDER
-
-ALLOWED_EXTENSIONS = {
-    "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "jpg", "jpeg", "png", "zip"
-}
-try:
-    os.makedirs(ACTIVE_UPLOAD_DIR, exist_ok=True)
-except Exception:
-    pass
+students_bp = Blueprint("students", __name__, url_prefix="/student")
 
 
-def allowed_file(filename):
-    if not filename:
-        return False
-    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+def _get_course_title_attr():
+    for attr in ("title", "name", "course_name", "subject"):
+        if hasattr(Course, attr):
+            return attr
+    return None
 
 
-def _parse_datetime(value, label):
-    if not value:
-        raise ValueError(f"{label} is required.")
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise ValueError(f"Invalid {label.lower()}.") from exc
+def _get_assignment_title_attr():
+    for attr in ("title", "name", "assignment_title"):
+        if hasattr(Assignment, attr):
+            return attr
+    return None
 
 
-def _question_numbers(form):
-    numbers = []
-    for key in form.keys():
-        if key.startswith("question_"):
-            suffix = key.removeprefix("question_")
-            if suffix.isdigit():
-                numbers.append(int(suffix))
-    return sorted(set(numbers))
+def _get_uploads_dir():
+    if os.environ.get("VERCEL"):
+        return "/tmp/uploads"
+    return os.path.abspath(os.path.join(current_app.root_path, "..", "uploads"))
 
 
-def _question_payload(form, number):
-    text = (form.get(f"question_{number}") or "").strip()
-    question_type = (form.get(f"type_{number}") or "short_answer").strip()
-    options = (form.get(f"options_{number}") or "").strip()
-    answer = (form.get(f"answer_{number}") or "").strip()
-
-    try:
-        score = float(form.get(f"score_{number}") or 1)
-    except ValueError as exc:
-        raise ValueError(f"Question {number} has an invalid score.") from exc
-
-    if not text:
-        raise ValueError(f"Question {number} text is required.")
-    if score <= 0:
-        raise ValueError(f"Question {number} score must be greater than zero.")
-
-    allowed_types = {"mcq", "true_false", "boolean", "short_answer", "essay"}
-    if question_type not in allowed_types:
-        raise ValueError(f"Question {number} has an unsupported type.")
-
-    if question_type == "mcq":
-        opt_a = (form.get(f"opt_a_{number}") or "").strip()
-        opt_b = (form.get(f"opt_b_{number}") or "").strip()
-        opt_c = (form.get(f"opt_c_{number}") or "").strip()
-        opt_d = (form.get(f"opt_d_{number}") or "").strip()
-
-        direct_choices = [c for c in [opt_a, opt_b, opt_c, opt_d] if c]
-        if direct_choices:
-            choices = direct_choices
-            options = ",".join(choices)
-            selected_radio = form.get(f"mcq_radio_{number}")
-            radio_map = {"a": opt_a, "b": opt_b, "c": opt_c, "d": opt_d}
-            if selected_radio and radio_map.get(selected_radio):
-                answer = radio_map.get(selected_radio)
-            elif not answer and choices:
-                answer = choices[0]
-        else:
-            choices = [item.strip() for item in options.split(",") if item.strip()]
-
-        if len(choices) < 2:
-            raise ValueError(f"Question {number} needs at least two choices.")
-        if not answer:
-            answer = choices[0]
-        options = ",".join(choices)
-
-    elif question_type in {"true_false", "boolean"}:
-        question_type = "true_false"
-        options = "True,False"
-        normalized = answer.lower()
-        if normalized not in {"true", "false"}:
-            answer = "True"
-        else:
-            answer = "True" if normalized == "true" else "False"
-    elif question_type == "short_answer" and not answer:
-        raise ValueError(f"Question {number} needs a correct answer.")
-    elif question_type == "essay":
-        answer = answer or "Manual grading required"
-        options = ""
-
-    return {
-        "question_text": text,
-        "question_type": question_type,
-        "options": options,
-        "answer": answer,
-        "score": score,
-    }
-
-
-@login_manager.user_loader
-def load_user(user_id):
-    return User.query.get(int(user_id))
-
-
-def _teacher_nav_context(teacher):
-    try:
-        ungraded = (
-            Submission.query.join(Assignment)
-            .join(Course)
-            .filter(Course.teacher_id == teacher.id, Submission.grade.is_(None))
-            .count()
-        )
-        unread = Notification.query.filter_by(
-            user_id=teacher.id, is_read=False
-        ).count()
-        return {"nav_ungraded": ungraded, "nav_notifications": unread}
-    except Exception:
-        return {"nav_ungraded": 0, "nav_notifications": 0}
-
-
-# ------------------------- Authentication -------------------------
-@teachers_bp.route("/login", methods=["GET", "POST"])
+# ------------------------- Student Login -------------------------
+@students_bp.route("/login", methods=["GET", "POST"])
 def login():
-    if current_user.is_authenticated and getattr(current_user, "role", "").lower() == "teacher":
-        return redirect(url_for("teachers.dashboard", teacher_id=current_user.id))
-
     if request.method == "POST":
-        email = (request.form.get("email") or "").strip().lower()
-        password = request.form.get("password") or ""
-
-        if (email in ["instructor@learnova.edu", "demo_instructor", "teacher@learnova.edu", "demo@learnova.edu"]) and password == "demo123":
-            try:
-                db.session.rollback()
-                demo_teacher = User.query.filter(User.role.ilike("teacher")).first()
-                if demo_teacher:
-                    session["is_demo"] = True
-                    login_user(demo_teacher)
-
-                    try:
-                        db.session.add(
-                            Notification(
-                                user_id=demo_teacher.id,
-                                title="System Login",
-                                message=f"Logged in successfully via Demo Account on {datetime.now().strftime('%d %b %Y, %I:%M %p')}.",
-                                link=f"/teacher/{demo_teacher.id}/dashboard",
-                                is_read=False,
-                                created_at=datetime.now(timezone.utc),
-                            )
-                        )
-                        db.session.commit()
-                    except Exception:
-                        db.session.rollback()
-
-                    flash("Signed in successfully with Demo Instructor Account.", "success")
-                    return redirect(url_for("teachers.dashboard", teacher_id=demo_teacher.id))
-            except Exception:
-                db.session.rollback()
-
-        session.pop("is_demo", None)
-        try:
-            user = User.query.filter((User.email == email) | (User.username == email)).first()
-            is_valid = False
-            if user:
-                if hasattr(user, "check_password"):
-                    is_valid = user.check_password(password)
-                else:
-                    is_valid = (user.password == password)
-
-            if user and is_valid and getattr(user, "role", "").lower() == "teacher":
-                login_user(user)
-
-                try:
-                    db.session.add(
-                        Notification(
-                            user_id=user.id,
-                            title="System Login",
-                            message=f"Logged in successfully on {datetime.now().strftime('%d %b %Y, %I:%M %p')}.",
-                            link=f"/teacher/{user.id}/dashboard",
-                            is_read=False,
-                            created_at=datetime.now(timezone.utc),
-                        )
-                    )
-                    db.session.commit()
-                except Exception:
-                    db.session.rollback()
-
-                return redirect(url_for("teachers.dashboard", teacher_id=user.id))
-        except Exception:
-            db.session.rollback()
-
-        flash("Invalid credentials or not authorized as an instructor.", "danger")
-    return render_template("teacher/login.html")
+        email = request.form.get("email")
+        password = request.form.get("password")
+        user = User.query.filter_by(email=email).first()
+        if user and user.check_password(password) and user.role.lower() == "student":
+            login_user(user)
+            flash("Login successful!", "success")
+            return redirect(url_for("students.dashboard"))
+        else:
+            flash("Invalid email or password, or you don't have permission to login as a student.", "danger")
+    return render_template("student/login.html")
 
 
-@teachers_bp.route("/demo-login", methods=["POST"])
+# ------------------------- Instant Demo Student Access -------------------------
+@students_bp.route("/demo-login", methods=["POST"])
 def demo_login():
     try:
-        db.session.rollback()
-        demo_teacher = (
-            User.query.filter(
-                User.role.ilike("teacher"),
-                User.email.in_([
-                    "instructor@learnova.edu",
-                    "teacher@learnova.edu",
-                    "demo@learnova.edu",
-                ]),
+        demo_email = "demo.student@learnova.local"
+        demo_user = User.query.filter_by(email=demo_email).first()
+
+        if not demo_user:
+            user_kwargs = {
+                "name_person": "Demo Student",
+                "username": "demo.student",
+                "email": demo_email,
+                "role": "student",
+            }
+            if hasattr(User, "department"):
+                user_kwargs["department"] = "Computer Science"
+            if hasattr(User, "academic_level"):
+                user_kwargs["academic_level"] = "Year 2"
+
+            demo_user = User(**user_kwargs)
+            if hasattr(demo_user, "set_password"):
+                demo_user.set_password("DemoStudent@2026")
+            db.session.add(demo_user)
+            db.session.flush()
+        else:
+            if demo_user.name_person != "Demo Student":
+                demo_user.name_person = "Demo Student"
+            if hasattr(demo_user, "username") and demo_user.username != "demo.student":
+                demo_user.username = "demo.student"
+
+        course_title_attr = _get_course_title_attr()
+        assign_title_attr = _get_assignment_title_attr()
+
+        demo_courses_spec = [
+            {
+                "code": "DEMO-CS101",
+                "title": "Demo: Foundations of Software Engineering",
+                "description": "Sample course for evaluating the Learnova student portal.",
+                "units": ["Introduction to SDLC", "Requirements & UML Basics", "Testing & Quality"],
+                "assignments": [
+                    {
+                        "title": "Demo Assignment 1: Use Case Specification",
+                        "description": "Sample assignment for demo evaluation.",
+                        "score": 25,
+                        "grade": 22.0,
+                        "text": "Sample submitted specification for demo account."
+                    },
+                    {
+                        "title": "Demo Assignment 2: Test Plan Draft",
+                        "description": "Pending sample assignment for testing submission flow.",
+                        "score": 25,
+                        "grade": None,
+                        "text": None
+                    }
+                ]
+            },
+            {
+                "code": "DEMO-AI204",
+                "title": "Demo: Applied Python & Data Structures",
+                "description": "Sample course with completed modules and grades for demo preview.",
+                "units": ["Lists, Stacks & Queues", "Recursion & Trees"],
+                "assignments": [
+                    {
+                        "title": "Demo Lab: Stack & Queue Implementation",
+                        "description": "Sample lab task in demo course.",
+                        "score": 30,
+                        "grade": 27.0,
+                        "text": "Sample Python implementation submitted by demo student."
+                    }
+                ]
+            }
+        ]
+
+        teacher = User.query.filter(User.role.ilike("teacher")).first()
+
+        for spec in demo_courses_spec:
+            course = None
+            if hasattr(Course, "code"):
+                course = Course.query.filter_by(code=spec["code"]).first()
+            elif course_title_attr:
+                course = Course.query.filter_by(**{course_title_attr: spec["title"]}).first()
+
+            if not course:
+                course_kwargs = {}
+                if course_title_attr:
+                    course_kwargs[course_title_attr] = spec["title"]
+                if hasattr(Course, "description"):
+                    course_kwargs["description"] = spec["description"]
+                if hasattr(Course, "code"):
+                    course_kwargs["code"] = spec["code"]
+                if hasattr(Course, "teacher_id") and teacher:
+                    course_kwargs["teacher_id"] = teacher.id
+
+                course = Course(**course_kwargs)
+                db.session.add(course)
+                db.session.flush()
+
+                for idx, u_title in enumerate(spec["units"], start=1):
+                    unit_kwargs = {
+                        "course_id": course.id,
+                    }
+                    if hasattr(Unit, "title"):
+                        unit_kwargs["title"] = u_title
+                    elif hasattr(Unit, "name"):
+                        unit_kwargs["name"] = u_title
+
+                    if hasattr(Unit, "order_index"):
+                        unit_kwargs["order_index"] = idx
+                    elif hasattr(Unit, "order"):
+                        unit_kwargs["order"] = idx
+
+                    unit = Unit(**unit_kwargs)
+                    db.session.add(unit)
+                    db.session.flush()
+                    if idx == 1:
+                        db.session.add(UnitCompletion(student_id=demo_user.id, unit_id=unit.id))
+
+                for a_spec in spec["assignments"]:
+                    assign_kwargs = {
+                        "course_id": course.id,
+                    }
+                    if assign_title_attr:
+                        assign_kwargs[assign_title_attr] = a_spec["title"]
+                    if hasattr(Assignment, "description"):
+                        assign_kwargs["description"] = a_spec["description"]
+                    if hasattr(Assignment, "assignment_type"):
+                        assign_kwargs["assignment_type"] = "assignment"
+                    if hasattr(Assignment, "max_score"):
+                        assign_kwargs["max_score"] = a_spec["score"]
+                    elif hasattr(Assignment, "score"):
+                        assign_kwargs["score"] = a_spec["score"]
+                    if hasattr(Assignment, "due_date"):
+                        assign_kwargs["due_date"] = datetime.now(timezone.utc)
+
+                    assignment = Assignment(**assign_kwargs)
+                    db.session.add(assignment)
+                    db.session.flush()
+
+                    if a_spec["text"] is not None:
+                        sub_kwargs = {
+                            "student_id": demo_user.id,
+                            "assignment_id": assignment.id,
+                            "submission_text": a_spec["text"],
+                            "grade": a_spec["grade"],
+                        }
+                        if hasattr(Submission, "submitted_at"):
+                            sub_kwargs["submitted_at"] = datetime.now(timezone.utc)
+                        db.session.add(Submission(**sub_kwargs))
+
+            existing_enrollment = Enrollment.query.filter_by(
+                student_id=demo_user.id,
+                course_id=course.id
             ).first()
-            or User.query.filter(User.role.ilike("teacher")).first()
-        )
+            if not existing_enrollment:
+                db.session.add(Enrollment(student_id=demo_user.id, course_id=course.id))
 
-        if not demo_teacher:
-            flash("No demo instructor account is available right now.", "danger")
-            return redirect(url_for("teachers.login"))
+        existing_notif = Notification.query.filter_by(user_id=demo_user.id).first()
+        if not existing_notif:
+            notif_kwargs = {
+                "user_id": demo_user.id,
+            }
+            if hasattr(Notification, "title"):
+                notif_kwargs["title"] = "Welcome to Student Demo Mode"
+            if hasattr(Notification, "message"):
+                notif_kwargs["message"] = "You are signed in as Demo Student with isolated sample courses and assignments."
+            elif hasattr(Notification, "body"):
+                notif_kwargs["body"] = "You are signed in as Demo Student with isolated sample courses and assignments."
+            if hasattr(Notification, "is_read"):
+                notif_kwargs["is_read"] = False
+            db.session.add(Notification(**notif_kwargs))
 
-        session["is_demo"] = True
-        login_user(demo_teacher)
+        db.session.commit()
+        login_user(demo_user)
+        flash("Signed in to Demo Student mode as Demo Student.", "info")
+        return redirect(url_for("students.dashboard"))
 
-        try:
-            db.session.add(
-                Notification(
-                    user_id=demo_teacher.id,
-                    title="Demo Studio Login",
-                    message=f"Signed in via Demo Instructor Access on {datetime.now().strftime('%d %b %Y, %I:%M %p')}.",
-                    link=f"/teacher/{demo_teacher.id}/dashboard",
-                    is_read=False,
-                    created_at=datetime.now(timezone.utc),
-                )
-            )
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
-
-        flash("Signed in successfully with Demo Instructor Account.", "success")
-        return redirect(url_for("teachers.dashboard", teacher_id=demo_teacher.id))
-    except Exception:
+    except Exception as e:
         db.session.rollback()
-        flash("Could not sign in with the demo instructor account.", "danger")
-        return redirect(url_for("teachers.login"))
+        flash(f"Demo login error: {str(e)}", "danger")
+        return redirect(url_for("students.login"))
 
 
-@teachers_bp.route("/logout")
+# ------------------------- Student Logout -------------------------
+@students_bp.route("/logout")
 @login_required
 def logout():
-    session.pop("is_demo", None)
     logout_user()
-    return redirect(url_for("teachers.login"))
+    flash("You have been logged out.", "info")
+    return redirect(url_for("students.login"))
 
 
-# ------------------------- Dashboard -------------------------
-@teachers_bp.route("/<int:teacher_id>/dashboard")
+# ------------------------- Student Dashboard -------------------------
+@students_bp.route("/dashboard")
 @login_required
-def dashboard(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id or current_user.role != "teacher":
+def dashboard():
+    if current_user.role.lower() != "student":
+        flash("Access denied. Students only.", "danger")
+        return redirect(url_for("students.login"))
+
+    course_cards = []
+    for enrollment in current_user.enrollments:
+        course = enrollment.course
+        progress = course_progress(current_user, course)
+        grade = final_grade(current_user, course)
+        cert = Certificate.query.filter_by(student_id=current_user.id, course_id=course.id).first()
+        course_cards.append({'course': course, 'progress': progress, 'grade': grade, 'certificate': cert})
+
+    overall = round(sum(c['progress']['percent'] for c in course_cards) / len(course_cards)) if course_cards else 0
+    pending = sum(max(0, c['progress']['total'] - c['progress']['completed']) for c in course_cards)
+    notifications = Notification.query.filter_by(user_id=current_user.id).order_by(Notification.created_at.desc()).limit(8).all()
+    unread_count = Notification.query.filter_by(user_id=current_user.id, is_read=False).count()
+    certificates = Certificate.query.filter_by(student_id=current_user.id).order_by(Certificate.issued_at.desc()).all()
+    return render_template('student/dashboard.html', student=current_user, course_cards=course_cards,
+                           overall_progress=overall, pending_items=pending, notifications=notifications,
+                           unread_count=unread_count, certificates=certificates, active_page='dashboard',
+                           **_student_nav_context(current_user))
+
+
+# ------------------------- View Course Details -------------------------
+@students_bp.route("/courses/<int:course_id>")
+@login_required
+def view_course(course_id):
+    if current_user.role.lower() != "student":
         flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
+        return redirect(url_for("students.login"))
+    enrollment = Enrollment.query.filter_by(student_id=current_user.id, course_id=course_id).first()
+    if not enrollment:
+        flash("You are not enrolled in this course.", "warning")
+        return redirect(url_for("students.dashboard"))
 
-    courses = Course.query.filter_by(teacher_id=teacher.id).all()
-    student_ids = {e.student_id for c in courses for e in getattr(c, "enrollments", [])}
-    assignment_count = sum(len(getattr(c, "assignments", [])) for c in courses)
-    quiz_count = sum(len(getattr(c, "quizzes", [])) for c in courses)
-    ungraded = (
-        Submission.query.join(Assignment)
-        .join(Course)
-        .filter(Course.teacher_id == teacher.id, Submission.grade.is_(None))
-        .count()
-    )
-    upcoming = sorted(
-        [a for c in courses for a in getattr(c, "assignments", []) if a.due_date and a.due_date >= datetime.now()],
-        key=lambda a: a.due_date,
-    )[:5]
-    stats = {
-        "courses": len(courses),
-        "students": len(student_ids),
-        "assignments": assignment_count,
-        "quizzes": quiz_count,
-        "ungraded": ungraded,
-    }
-    return render_template(
-        "teacher/dashboard.html",
-        teacher=teacher,
-        courses=courses,
-        stats=stats,
-        upcoming=upcoming,
-        **_teacher_nav_context(teacher),
-    )
-
-
-# ------------------------- Courses List -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses")
-@login_required
-def courses(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id or current_user.role != "teacher":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-    courses = Course.query.filter_by(teacher_id=teacher.id).all()
-    student_ids = {e.student_id for c in courses for e in c.enrollments}
-    stats = {
-        "students": len(student_ids),
-        "assignments": sum(len(c.assignments) for c in courses),
-        "quizzes": sum(len(c.quizzes) for c in courses),
-    }
-    return render_template(
-        "teacher/courses.html",
-        teacher=teacher,
-        courses=courses,
-        stats=stats,
-        **_teacher_nav_context(teacher),
-    )
-
-
-# ------------------------- Students List -------------------------
-@teachers_bp.route("/<int:teacher_id>/students")
-@login_required
-def students(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    enrolled_students = set()
-    for course in teacher.courses:
-        for enrollment in course.enrollments:
-            enrolled_students.add(enrollment.student)
-
-    return render_template(
-        "teacher/students.html",
-        teacher=teacher,
-        students=list(enrolled_students),
-        **_teacher_nav_context(teacher),
-    )
-
-
-# ------------------------- Assignments List -------------------------
-@teachers_bp.route("/<int:teacher_id>/assignments")
-@login_required
-def assignments(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    items = (
-        Assignment.query.join(Course)
-        .filter(Course.teacher_id == teacher.id)
-        .all()
-    )
-    return render_template(
-        "teacher/assignments.html",
-        teacher=teacher,
-        assignments=items,
-        **_teacher_nav_context(teacher),
-    )
-
-
-# ------------------------- View Course -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>")
-@login_required
-def view_course(teacher_id, course_id):
-    teacher = User.query.get_or_404(teacher_id)
     course = Course.query.options(
-        joinedload(Course.units),
-        joinedload(Course.assignments),
-        joinedload(Course.quizzes).joinedload(Quiz.questions),
-        joinedload(Course.exams).joinedload(Exam.questions),
-        joinedload(Course.enrollments).joinedload(Enrollment.student),
+        db.joinedload(Course.units), db.joinedload(Course.assignments),
+        db.joinedload(Course.quizzes).joinedload(Quiz.questions), db.joinedload(Course.exams)
     ).get_or_404(course_id)
+    completed_unit_ids = {x.unit_id for x in UnitCompletion.query.filter_by(student_id=current_user.id).all()}
+    assignments = []
+    for assignment in course.assignments:
+        if assignment.assignment_type == 'quiz':
+            continue
+        submission = Submission.query.filter_by(student_id=current_user.id, assignment_id=assignment.id).first()
+        assignments.append({'assignment': assignment, 'submitted': bool(submission),
+                            'grade': submission.grade if submission else None,
+                            'is_late': bool(submission and assignment.due_date and submission.submitted_at and submission.submitted_at > assignment.due_date),
+                            'submission_id': submission.id if submission else None})
+    quizzes = []
+    for quiz in course.quizzes:
+        submission = Submission.query.filter_by(student_id=current_user.id, assignment_id=quiz.assignment_id).first()
+        quizzes.append({'quiz': quiz, 'attempted': bool(submission), 'score': submission.grade if submission else None,
+                        'total': sum(q.score for q in quiz.questions) or 1})
+    exams = []
+    for exam in course.exams:
+        grade = Grade.query.filter_by(student_id=current_user.id, exam_id=exam.id).first()
+        exams.append({'exam': exam, 'taken': bool(grade), 'score': grade.score if grade else None})
+    progress = course_progress(current_user, course)
+    grade = final_grade(current_user, course)
+    certificate = Certificate.query.filter_by(student_id=current_user.id, course_id=course.id).first()
+    return render_template('student/view_course.html', student=current_user, course=course, teacher=course.teacher,
+                           assignments=assignments, quizzes=quizzes, exams=exams, progress=progress,
+                           final_grade=grade, certificate=certificate, completed_unit_ids=completed_unit_ids)
+
+
+# ------------------------- Take Quiz -------------------------
+@students_bp.route("/quiz/<int:quiz_id>/take", methods=["GET", "POST"])
+@login_required
+def take_quiz(quiz_id):
+    quiz = Quiz.query.options(db.joinedload(Quiz.questions)).get_or_404(quiz_id)
+    enrollment = next((e for e in current_user.enrollments if e.course_id == quiz.course.id), None)
+    if not enrollment:
+        flash("You are not enrolled in this course.", "warning")
+        return redirect(url_for("students.dashboard"))
+
+    if not quiz.questions:
+        flash("This quiz has no questions yet.", "warning")
+        return redirect(url_for("students.view_course", course_id=quiz.course.id))
+
+    existing = Submission.query.filter_by(student_id=current_user.id, assignment_id=quiz.assignment_id).first()
+    now = datetime.now(timezone.utc)
+    end = quiz.end_date
+    if end and end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    if end and now > end:
+        flash('This quiz is closed.', 'warning')
+        return redirect(url_for('students.view_course', course_id=quiz.course.id))
+    if existing:
+        flash('You have already submitted this quiz.', 'info')
+        return redirect(url_for('students.quiz_results', quiz_id=quiz.id))
+
+    if request.method == "POST":
+        total_score = 0
+        student_answers = {}
+
+        for question in quiz.questions:
+            answer_key = f"answer_{question.id}"
+            student_answer = (request.form.get(answer_key, "") or "").strip()
+            student_answers[str(question.id)] = student_answer
+
+            correct_answer = (question.answer or "").strip()
+            is_correct = check_answer(student_answer, correct_answer, question.question_type)
+
+            if is_correct:
+                total_score += question.score
+            elif not correct_answer:
+                print(f"⚠️ Warning: Question ID {question.id} has no correct answer set!")
+
+        submission = Submission(
+            student_id=current_user.id,
+            assignment_id=quiz.assignment_id,
+            grade=total_score,
+            submission_text=json.dumps(student_answers, ensure_ascii=False),
+            submitted_at=datetime.now(timezone.utc)
+        )
+        db.session.add(submission)
+        db.session.commit()
+
+        flash(f"Quiz submitted! Your score: {total_score} / {sum(q.score for q in quiz.questions)}", "success")
+        return redirect(url_for("students.quiz_results", quiz_id=quiz.id))
+
+    return render_template("student/take_quiz.html", quiz=quiz, student=current_user, active_page="courses", **_student_nav_context(current_user))
+
+
+# ------------------------- Quiz Results -------------------------
+@students_bp.route('/quiz/results/<int:quiz_id>')
+@login_required
+def quiz_results(quiz_id):
+    quiz = Quiz.query.get_or_404(quiz_id)
+
+    enrollment = next((e for e in current_user.enrollments if e.course_id == quiz.course_id), None)
+    if not enrollment:
+        flash("You are not enrolled in this course.", "warning")
+        return redirect(url_for("students.dashboard"))
+
+    submission = Submission.query.filter_by(
+        student_id=current_user.id,
+        assignment_id=quiz.assignment_id
+    ).order_by(Submission.submitted_at.desc()).first()
+
+    if not submission:
+        flash("No submission found for this quiz.", "danger")
+        return redirect(url_for("students.view_course", course_id=quiz.course_id))
+
+    try:
+        student_answers = json.loads(submission.submission_text)
+    except Exception:
+        student_answers = {}
+
+    questions = QuizQuestion.query.filter_by(quiz_id=quiz_id).all()
+
+    results = []
+    obtained_score = 0
+    total_score = sum(q.score for q in questions)
+
+    for q in questions:
+        correct_answer = get_question_answer(q.id, 'quiz') or ""
+        student_answer = student_answers.get(str(q.id), "")
+
+        student_norm = str(student_answer).strip().lower().replace(' ', '')
+        correct_norm = str(correct_answer).strip().lower().replace(' ', '')
+
+        if q.question_type == 'multiple':
+            try:
+                s_list = sorted([x.strip() for x in student_norm.split(',') if x.strip()])
+                c_list = sorted([x.strip() for x in correct_norm.split(',') if x.strip()])
+                is_correct = s_list == c_list
+            except Exception:
+                is_correct = False
+        else:
+            is_correct = student_norm == correct_norm
+
+        if is_correct:
+            obtained_score += q.score
+
+        results.append({
+            'id': q.id,
+            'question_text': q.question_text,
+            'student_answer': student_answer,
+            'correct_answer': correct_answer,
+            'score': q.score,
+            'question_type': q.question_type,
+            'is_correct': is_correct
+        })
 
     return render_template(
-        "teacher/view_course.html",
-        teacher=teacher,
-        course=course,
-        units=course.units,
-        assignments=course.assignments,
-        quizzes=course.quizzes,
-        exams=course.exams,
-        students=[enrollment.student for enrollment in course.enrollments],
+        'student/quiz_results.html',
+        quiz=quiz,
+        results=results,
+        obtained_score=submission.grade if submission.grade is not None else obtained_score,
+        total_score=total_score,
+        student=current_user, active_page='grades', **_student_nav_context(current_user)
     )
 
 
-# ------------------------- Add Unit -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/add_unit", methods=["GET", "POST"])
+# ------------------------- Take Exam -------------------------
+@students_bp.route("/exam/<int:exam_id>/take", methods=["GET", "POST"])
 @login_required
-def add_unit(teacher_id, course_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
+def take_exam(exam_id):
+    exam = Exam.query.options(
+        db.joinedload(Exam.questions)
+    ).get_or_404(exam_id)
+
+    enrollment = Enrollment.query.filter_by(
+        student_id=current_user.id,
+        course_id=exam.course_id
+    ).first()
+
+    if not enrollment:
+        flash("You are not enrolled in this course.", "warning")
+        return redirect(url_for("students.dashboard"))
+
+    if not exam.questions:
+        flash("This exam has no questions yet.", "warning")
+        return redirect(
+            url_for("students.view_course", course_id=exam.course_id)
+        )
+
+    existing_grade = Grade.query.filter_by(
+        student_id=current_user.id,
+        exam_id=exam.id
+    ).first()
+
+    if existing_grade:
+        flash("You have already submitted this exam.", "info")
+        return redirect(
+            url_for("students.exam_results", exam_id=exam.id)
+        )
+
+    now = datetime.now(timezone.utc)
+    start_date = exam.start_date
+    end_date = exam.end_date
+
+    if start_date and start_date.tzinfo is None:
+        start_date = start_date.replace(tzinfo=timezone.utc)
+
+    if end_date and end_date.tzinfo is None:
+        end_date = end_date.replace(tzinfo=timezone.utc)
+
+    if start_date and now < start_date:
+        flash("This exam is not available yet.", "warning")
+        return redirect(
+            url_for("students.view_course", course_id=exam.course_id)
+        )
+
+    if end_date and now > end_date:
+        flash("This exam is closed.", "warning")
+        return redirect(
+            url_for("students.view_course", course_id=exam.course_id)
+        )
 
     if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        file = request.files.get("file")
+        total_score = 0
 
-        if not title:
-            flash("Unit title is required.", "danger")
-            return render_template("teacher/add_unit.html", teacher=teacher, course=course, course_id=course_id)
+        for question in exam.questions:
+            answer_key = f"answer_{question.id}"
+            student_answer = (
+                request.form.get(answer_key, "") or ""
+            ).strip()
 
-        filename = None
-        file_bytes = None
-        file_mimetype = None
+            correct_answer = (question.answer or "").strip()
 
-        if file and file.filename and file.filename.strip() != "":
-            if allowed_file(file.filename):
-                try:
-                    original = secure_filename(file.filename)
-                    filename = original
-                    file_mimetype = file.content_type
-                    file_bytes = file.read()
+            if question.question_type == "essay":
+                continue
 
-                    os.makedirs(ACTIVE_UPLOAD_DIR, exist_ok=True)
-                    local_stored_name = f"{uuid.uuid4().hex}_{original}"
-                    with open(os.path.join(ACTIVE_UPLOAD_DIR, local_stored_name), "wb") as f:
-                        f.write(file_bytes)
-                except Exception:
-                    pass
-
-        try:
-            unit = Unit(
-                title=title,
-                file_path=filename,
-                file_data=file_bytes,
-                file_mimetype=file_mimetype,
-                course_id=course_id,
+            is_correct = check_answer(
+                student_answer,
+                correct_answer,
+                question.question_type
             )
-            db.session.add(unit)
-            db.session.commit()
-            flash("Unit added successfully.", "success")
 
-            try:
-                notify_course_students(
-                    course,
-                    "New learning unit",
-                    f"A new unit “{title}” was added to {course.name}.",
-                    f"/student/courses/{course.id}",
-                )
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
+            if is_correct:
+                total_score += float(question.score or 0)
 
-            return redirect(url_for("teachers.view_course", teacher_id=teacher_id, course_id=course_id))
+        grade = Grade(
+            student_id=current_user.id,
+            exam_id=exam.id,
+            score=total_score
+        )
 
-        except Exception as exc:
-            db.session.rollback()
-            flash(f"Could not add unit: {exc}", "danger")
-            return render_template("teacher/add_unit.html", teacher=teacher, course=course, course_id=course_id)
+        db.session.add(grade)
+        db.session.commit()
 
-    return render_template("teacher/add_unit.html", teacher=teacher, course=course, course_id=course_id)
+        flash(
+            f"Exam submitted successfully. "
+            f"Your score is {total_score} / {exam.total_score}.",
+            "success"
+        )
+
+        return redirect(
+            url_for("students.exam_results", exam_id=exam.id)
+        )
+
+    return render_template(
+        "student/take_exam.html",
+        exam=exam,
+        student=current_user,
+        active_page="courses",
+        **_student_nav_context(current_user)
+    )
 
 
-# ------------------------- Add Assignment -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/add_assignment", methods=["GET", "POST"])
+# ------------------------- Exam Results -------------------------
+@students_bp.route("/exam/<int:exam_id>/results")
 @login_required
-def add_assignment(teacher_id, course_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
+def exam_results(exam_id):
+    exam = Exam.query.options(
+        db.joinedload(Exam.questions)
+    ).get_or_404(exam_id)
 
-    if current_user.id != teacher.id and current_user.role.lower() != "admin":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.dashboard", teacher_id=current_user.id))
+    enrollment = Enrollment.query.filter_by(
+        student_id=current_user.id,
+        course_id=exam.course_id
+    ).first()
 
-    if course.teacher_id != teacher.id and current_user.role.lower() != "admin":
-        flash("You do not have permission to modify this course.", "danger")
-        return redirect(url_for("teachers.courses", teacher_id=teacher.id))
+    if not enrollment:
+        flash("You are not enrolled in this course.", "warning")
+        return redirect(url_for("students.dashboard"))
 
-    if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        description = (request.form.get("description") or "").strip()
-        assignment_type = (request.form.get("assignment_type") or "homework").strip()
+    grade = Grade.query.filter_by(
+        student_id=current_user.id,
+        exam_id=exam.id
+    ).first()
 
-        if assignment_type not in {"homework", "project"}:
-            flash("Please use the Quiz Builder to create quizzes.", "warning")
-            return redirect(url_for("teachers.add_quiz", teacher_id=teacher.id, course_id=course.id))
+    if not grade:
+        flash("You have not submitted this exam yet.", "warning")
+        return redirect(
+            url_for("students.take_exam", exam_id=exam.id)
+        )
 
-        if not title:
-            flash("Assignment title is required.", "danger")
-            return render_template("teacher/add_assignment.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-        try:
-            start_date = _parse_datetime(request.form.get("start_date"), "Start date")
-            due_date = _parse_datetime(request.form.get("due_date"), "Due date")
-            if due_date <= start_date:
-                raise ValueError("Due date must be after the start date.")
-        except ValueError as exc:
-            flash(str(exc), "danger")
-            return render_template("teacher/add_assignment.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-        assignment_file = request.files.get("assignment_file")
-        if assignment_file and assignment_file.filename and not allowed_file(assignment_file.filename):
-            flash("Unsupported assignment file type.", "danger")
-            return render_template("teacher/add_assignment.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-        try:
-            assignment = Assignment(
-                title=title,
-                description=description,
-                assignment_type=assignment_type,
-                start_date=start_date,
-                due_date=due_date,
-                course_id=course.id,
-            )
-            db.session.add(assignment)
-            db.session.flush()
-
-            if assignment_file and assignment_file.filename:
-                original_name = secure_filename(assignment_file.filename)
-                stored_name = f"assignment_{assignment.id}_{uuid.uuid4().hex}_{original_name}"
-                os.makedirs(ACTIVE_UPLOAD_DIR, exist_ok=True)
-                assignment_file.save(os.path.join(ACTIVE_UPLOAD_DIR, stored_name))
-
-            db.session.commit()
-            flash("Assignment created successfully.", "success")
-
-            try:
-                notify_course_students(
-                    course,
-                    "New assignment",
-                    f"‘{title}’ was added to {course.name}. Due: {due_date:%d %b %Y %H:%M}.",
-                    f"/student/courses/{course.id}",
-                )
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
-
-            return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-        except Exception as exc:
-            db.session.rollback()
-            flash(f"Could not create assignment: {exc}", "danger")
-            return render_template("teacher/add_assignment.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-    return render_template("teacher/add_assignment.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
+    return render_template(
+        "student/exam_results.html",
+        exam=exam,
+        grade=grade,
+        student=current_user,
+        active_page="grades",
+        **_student_nav_context(current_user)
+    )
 
 
-@teachers_bp.route("/assignments/<int:assignment_id>/attachment")
+# ------------------------- Edit Submission -------------------------
+@students_bp.route('/submission/edit/<int:submission_id>', methods=['GET', 'POST'])
 @login_required
-def assignment_attachment(assignment_id):
+def edit_submission(submission_id):
+    submission = Submission.query.get_or_404(submission_id)
+
+    if submission.student_id != current_user.id:
+        flash('لا يمكنك تعديل هذا التسليم.', 'danger')
+        return redirect(url_for('students.dashboard'))
+
+    assignment = submission.assignment
+    course = assignment.course
+
+    if assignment.due_date and datetime.now(timezone.utc) > assignment.due_date:
+        flash('انتهى وقت تسليم هذا الواجب، لا يمكن التعديل.', 'warning')
+        return redirect(url_for('students.view_course', course_id=course.id))
+
+    if request.method == 'POST':
+        submission_text = request.form.get('submission_text', '').strip()
+        if submission_text:
+            submission.submission_text = submission_text
+            submission.submitted_at = datetime.now(timezone.utc)
+            submission.grade = None
+            db.session.commit()
+            flash('تم تحديث التسليم بنجاح.', 'success')
+            return redirect(url_for('students.view_course', course_id=course.id))
+        else:
+            flash('يرجى إدخال نص التسليم.', 'danger')
+
+    return render_template('student/edit_submission.html', submission=submission, assignment=assignment, student=current_user, active_page='assignments', **_student_nav_context(current_user))
+
+
+@students_bp.route('/assignment/submit/<int:assignment_id>', methods=['GET', 'POST'])
+@login_required
+def submit_assignment(assignment_id):
     assignment = Assignment.query.get_or_404(assignment_id)
     course = assignment.course
 
-    is_teacher_owner = (current_user.role.lower() == "teacher" and course.teacher_id == current_user.id)
-    is_enrolled_student = (
-        current_user.role.lower() == "student"
-        and Enrollment.query.filter_by(student_id=current_user.id, course_id=course.id).first() is not None
-    )
-    is_admin = current_user.role.lower() == "admin"
+    enrollment = next((e for e in current_user.enrollments if e.course_id == course.id), None)
+    if not enrollment:
+        flash("You are not enrolled in this course.", "warning")
+        return redirect(url_for("students.dashboard"))
 
-    if not (is_teacher_owner or is_enrolled_student or is_admin):
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
+    submission = Submission.query.filter_by(
+        student_id=current_user.id,
+        assignment_id=assignment_id
+    ).first()
 
+    now = datetime.now(timezone.utc)
+    due = assignment.due_date
+    if due and due.tzinfo is None:
+        due = due.replace(tzinfo=timezone.utc)
+    if due and now > due:
+        flash('The submission deadline has passed.', 'warning')
+        return redirect(url_for('students.view_course', course_id=course.id))
+
+    upload_dir = _get_uploads_dir()
     prefix = f"assignment_{assignment.id}_"
     matches = []
-    if os.path.exists(ACTIVE_UPLOAD_DIR):
-        matches = sorted(filename for filename in os.listdir(ACTIVE_UPLOAD_DIR) if filename.startswith(prefix))
-
-    if not matches:
-        flash("No attachment was uploaded for this assignment.", "warning")
-        if current_user.role.lower() == "teacher":
-            return redirect(url_for("teachers.view_course", teacher_id=current_user.id, course_id=course.id))
-        return redirect(url_for("students.view_course", course_id=course.id))
-
-    return send_from_directory(ACTIVE_UPLOAD_DIR, matches[-1], as_attachment=True, download_name=matches[-1].split("_", 3)[-1])
-
-
-# ------------------------- Add Quiz -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/add_quiz", methods=["GET", "POST"])
-@login_required
-def add_quiz(teacher_id, course_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-
-    if current_user.id != teacher.id and current_user.role.lower() != "admin":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.dashboard", teacher_id=current_user.id))
-
-    if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        description = (request.form.get("description") or "").strip()
-        if not title:
-            flash("Quiz title is required.", "danger")
-            return render_template("teacher/add_quiz.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-        try:
-            start_date = _parse_datetime(request.form.get("start_date"), "Start date")
-            end_date = _parse_datetime(request.form.get("end_date"), "End date")
-            if end_date <= start_date:
-                raise ValueError("End date must be after the start date.")
-            numbers = _question_numbers(request.form)
-            if not numbers:
-                raise ValueError("Add at least one quiz question.")
-            questions = [_question_payload(request.form, number) for number in numbers]
-        except ValueError as exc:
-            flash(str(exc), "danger")
-            return render_template("teacher/add_quiz.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-        try:
-            assignment = Assignment(
-                title=title,
-                description=description,
-                assignment_type="quiz",
-                start_date=start_date,
-                due_date=end_date,
-                course_id=course.id,
-            )
-            db.session.add(assignment)
-            db.session.flush()
-
-            quiz = Quiz(
-                assignment_id=assignment.id,
-                course_id=course.id,
-                title=title,
-                description=description,
-                start_date=start_date,
-                end_date=end_date,
-            )
-            db.session.add(quiz)
-            db.session.flush()
-
-            for payload in questions:
-                db.session.add(QuizQuestion(quiz_id=quiz.id, **payload))
-
-            db.session.commit()
-            flash(f"Quiz created successfully with {len(questions)} questions.", "success")
-
-            try:
-                notify_course_students(
-                    course,
-                    "New quiz",
-                    f"‘{title}’ is now available in {course.name}.",
-                    f"/student/courses/{course.id}",
-                )
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
-
-            return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-        except Exception as exc:
-            db.session.rollback()
-            flash(f"Error creating quiz: {exc}", "danger")
-            return render_template("teacher/add_quiz.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-    return render_template("teacher/add_quiz.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-
-# ------------------------- Add More Quiz Questions -------------------------
-@teachers_bp.route("/quiz/<int:quiz_id>/questions", methods=["GET", "POST"])
-@login_required
-def add_quiz_questions(quiz_id):
-    quiz = Quiz.query.options(joinedload(Quiz.questions)).get_or_404(quiz_id)
-    course = quiz.course
-    teacher = course.teacher
-
-    if current_user.id != teacher.id and current_user.role.lower() != "admin":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.dashboard", teacher_id=current_user.id))
-
-    if request.method == "POST":
-        try:
-            numbers = _question_numbers(request.form)
-            if not numbers:
-                raise ValueError("Add at least one question.")
-            questions = [_question_payload(request.form, number) for number in numbers]
-        except ValueError as exc:
-            flash(str(exc), "danger")
-            return render_template("teacher/quiz_questions.html", quiz=quiz, course=course, teacher=teacher, **_teacher_nav_context(teacher))
-
-        try:
-            for payload in questions:
-                db.session.add(QuizQuestion(quiz_id=quiz.id, **payload))
-            db.session.commit()
-            flash(f"Added {len(questions)} question(s) successfully.", "success")
-            return redirect(url_for("teachers.add_quiz_questions", quiz_id=quiz.id))
-        except Exception as exc:
-            db.session.rollback()
-            flash(f"Failed to add questions: {exc}", "danger")
-
-    return render_template("teacher/quiz_questions.html", quiz=quiz, course=course, teacher=teacher, **_teacher_nav_context(teacher))
-
-
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/add_exam", methods=["GET", "POST"])
-@login_required
-def add_exam(teacher_id, course_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-
-    if current_user.id != teacher.id and current_user.role.lower() != "admin":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.dashboard", teacher_id=current_user.id))
-
-    if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        description = (request.form.get("description") or "").strip()
-        if not title:
-            flash("Exam title is required.", "danger")
-            return render_template("teacher/add_exam.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-        try:
-            start_date = _parse_datetime(request.form.get("start_date"), "Start date")
-            end_date = _parse_datetime(request.form.get("end_date"), "End date")
-            if end_date <= start_date:
-                raise ValueError("End date must be after the start date.")
-            numbers = _question_numbers(request.form)
-            if not numbers:
-                raise ValueError("Add at least one exam question.")
-            questions = [_question_payload(request.form, number) for number in numbers]
-            calculated_total = sum(item["score"] for item in questions)
-            requested_total = float(request.form.get("total_score") or calculated_total)
-            total_score = calculated_total if requested_total != calculated_total else requested_total
-        except ValueError as exc:
-            flash(str(exc), "danger")
-            return render_template("teacher/add_exam.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-        try:
-            exam = Exam(
-                title=title,
-                description=description,
-                total_score=total_score,
-                start_date=start_date,
-                end_date=end_date,
-                course_id=course.id,
-            )
-            db.session.add(exam)
-            db.session.flush()
-
-            for payload in questions:
-                db.session.add(ExamQuestion(exam_id=exam.id, **payload))
-
-            db.session.commit()
-            flash(f"Exam created successfully with {len(questions)} questions.", "success")
-
-            try:
-                notify_course_students(
-                    course,
-                    "New exam",
-                    f"‘{title}’ is now available in {course.name}.",
-                    f"/student/courses/{course.id}",
-                )
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
-
-            return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-        except Exception as exc:
-            db.session.rollback()
-            flash(f"Failed to create exam: {exc}", "danger")
-            return render_template("teacher/add_exam.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-    return render_template("teacher/add_exam.html", teacher=teacher, course=course, **_teacher_nav_context(teacher))
-
-
-# ------------------------- Student Details (Modal) -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/students/<int:student_id>/details")
-@login_required
-def student_details(teacher_id, course_id, student_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.options(
-        joinedload(Course.assignments),
-        joinedload(Course.quizzes).joinedload(Quiz.questions),
-        joinedload(Course.exams),
-        joinedload(Course.enrollments),
-    ).get_or_404(course_id)
-    student = User.query.get_or_404(student_id)
-
-    if current_user.id != teacher.id or current_user.role.lower() != "teacher" or course.teacher_id != teacher.id:
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-
-    enrollment = Enrollment.query.filter_by(student_id=student.id, course_id=course.id).first()
-    if not enrollment:
-        flash("This student is not enrolled in the selected course.", "warning")
-        return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-
-    assignments_data = []
-    for assignment in course.assignments:
-        if assignment.assignment_type == "quiz":
-            continue
-        submission = Submission.query.filter_by(student_id=student.id, assignment_id=assignment.id).first()
-        assignments_data.append({
-            "id": assignment.id,
-            "title": assignment.title,
-            "submitted": submission is not None,
-            "score": submission.grade if submission else None,
-            "feedback": submission.feedback if submission else None,
-            "due_date": assignment.due_date,
-        })
-
-    quizzes_data = []
-    for quiz in course.quizzes:
-        submission = (
-            Submission.query.filter_by(student_id=student.id, assignment_id=quiz.assignment_id)
-            .order_by(Submission.submitted_at.desc())
-            .first()
-        )
-        total_possible = sum(float(question.score or 0) for question in quiz.questions) or 1
-        quizzes_data.append({
-            "id": quiz.id,
-            "title": quiz.title,
-            "score": submission.grade if submission else None,
-            "total": total_possible,
-            "completed": submission is not None,
-        })
-
-    exams_data = []
-    for exam in course.exams:
-        grade_row = Grade.query.filter_by(student_id=student.id, exam_id=exam.id).first()
-        exams_data.append({
-            "id": exam.id,
-            "title": exam.title,
-            "score": grade_row.score if grade_row else None,
-            "total": exam.total_score or 1,
-            "completed": grade_row is not None,
-        })
-
-    activity_record = Activity.query.filter_by(student_id=student.id, course_id=course.id).first()
-    activity_score = activity_record.score if activity_record else 0
-    progress = course_progress(student, course)
-    overall_grade = final_grade(student, course)
-    certificate = Certificate.query.filter_by(student_id=student.id, course_id=course.id).first()
-
-    return render_template(
-        "teacher/student_progress.html",
-        teacher=teacher,
-        course=course,
-        student=student,
-        assignments=assignments_data,
-        quizzes=quizzes_data,
-        exams=exams_data,
-        activity_score=activity_score,
-        progress=progress,
-        final_grade=overall_grade,
-        certificate=certificate,
-        active_page="students",
-        **_teacher_nav_context(teacher),
-    )
-
-
-# ------------------------- File Handling -------------------------
-@teachers_bp.route("/uploads/<filename>")
-def uploaded_file(filename):
-    return send_from_directory(ACTIVE_UPLOAD_DIR, filename, as_attachment=True)
-
-
-@teachers_bp.route("/delete_file/<filename>", methods=["POST"])
-@login_required
-def delete_file(filename):
-    file_path = os.path.join(ACTIVE_UPLOAD_DIR, filename)
-    if os.path.exists(file_path):
-        os.remove(file_path)
-        flash("File deleted successfully.", "success")
-    else:
-        flash("File not found.", "danger")
-    return redirect(request.referrer)
-
-
-# ------------------------- Update Student Activity -------------------------
-@teachers_bp.route("/update_activity/<int:student_id>", methods=["POST"])
-@login_required
-def update_activity(student_id):
-    score = request.form.get("activity_score", type=float)
-    if score is None:
-        return jsonify({"status": "error", "message": "No score provided"}), 400
-
-    course_id = request.form.get("course_id", type=int)
-    if course_id is None:
-        return jsonify({"status": "error", "message": "Course ID required"}), 400
-
-    activity = Activity.query.filter_by(student_id=student_id, course_id=course_id).first()
-    if not activity:
-        activity = Activity(student_id=student_id, course_id=course_id, score=score)
-        db.session.add(activity)
-    else:
-        activity.score = score
-
-    db.session.commit()
-    return jsonify({"status": "success", "message": "Activity score updated"})
-
-
-# ------------------------- Edit Unit -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/units/<int:unit_id>/edit", methods=["GET", "POST"])
-@login_required
-def edit_unit_page(teacher_id, course_id, unit_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-    unit = Unit.query.get_or_404(unit_id)
-
-    if request.method == "POST":
-        unit.title = request.form.get("title")
-        unit.content = request.form.get("content")
-
-        file = request.files.get("file")
-        if file and file.filename and file.filename.strip() != "" and allowed_file(file.filename):
-            try:
-                original = secure_filename(file.filename)
-                unit.file_path = original
-                unit.file_mimetype = file.content_type
-                unit.file_data = file.read()
-
-                os.makedirs(ACTIVE_UPLOAD_DIR, exist_ok=True)
-                local_name = f"{uuid.uuid4().hex}_{original}"
-                with open(os.path.join(ACTIVE_UPLOAD_DIR, local_name), "wb") as f:
-                    f.write(unit.file_data)
-            except Exception:
-                pass
-
-        db.session.commit()
-        flash("Unit updated successfully.", "success")
-        return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-
-    return render_template("teacher/edit_unit.html", teacher=teacher, course=course, unit=unit)
-
-
-# ------------------------- Edit Assignment -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/assignments/<int:assignment_id>/edit", methods=["GET", "POST"])
-@login_required
-def edit_assignment_page(teacher_id, course_id, assignment_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-    assignment = Assignment.query.get_or_404(assignment_id)
-
-    if current_user.id != teacher.id and current_user.role.lower() != "admin":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.dashboard", teacher_id=current_user.id))
-
-    if course.teacher_id != teacher.id and current_user.role.lower() != "admin":
-        flash("You do not have permission to modify this course.", "danger")
-        return redirect(url_for("teachers.courses", teacher_id=teacher.id))
-
-    if assignment.course_id != course.id:
-        flash("This assignment does not belong to the selected course.", "danger")
-        return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-
-    if assignment.assignment_type == "quiz":
-        flash("Quiz questions must be edited from the Quiz Questions page.", "warning")
-        quiz = Quiz.query.filter_by(assignment_id=assignment.id).first()
-        if quiz:
-            return redirect(url_for("teachers.add_quiz_questions", quiz_id=quiz.id))
-
-    attachment_prefix = f"assignment_{assignment.id}_"
-    current_attachments = []
-    if os.path.exists(ACTIVE_UPLOAD_DIR):
-        current_attachments = sorted(filename for filename in os.listdir(ACTIVE_UPLOAD_DIR) if filename.startswith(attachment_prefix))
-    current_attachment = current_attachments[-1] if current_attachments else None
-    current_attachment_name = current_attachment.split("_", 3)[-1] if current_attachment else None
-
-    if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        description = (request.form.get("description") or "").strip()
-        assignment_type = (request.form.get("assignment_type") or assignment.assignment_type).strip()
-
-        if assignment_type not in {"homework", "project"}:
-            flash("Only homework and project types are allowed here.", "danger")
-            return render_template(
-                "teacher/edit_assignment.html",
-                teacher=teacher,
-                course=course,
-                assignment=assignment,
-                current_attachment=current_attachment,
-                current_attachment_name=current_attachment_name,
-                **_teacher_nav_context(teacher),
+    if os.path.exists(upload_dir):
+        matches = sorted(f for f in os.listdir(upload_dir) if f.startswith(prefix))
+    has_attachment = bool(matches)
+    attachment_name = matches[-1].split("_", 3)[-1] if matches else None
+
+    if request.method == 'POST':
+        submission_text = request.form.get('submission_text', '').strip()
+        submission_file = request.files.get('submission_file')
+
+        if not submission:
+            submission = Submission(
+                student_id=current_user.id,
+                assignment_id=assignment_id
             )
 
-        if not title:
-            flash("Assignment title is required.", "danger")
-            return render_template(
-                "teacher/edit_assignment.html",
-                teacher=teacher,
-                course=course,
-                assignment=assignment,
-                current_attachment=current_attachment,
-                current_attachment_name=current_attachment_name,
-                **_teacher_nav_context(teacher),
-            )
+        submission.submission_text = submission_text
+        submission.submitted_at = datetime.now(timezone.utc)
 
-        try:
-            start_date = _parse_datetime(request.form.get("start_date"), "Start date")
-            due_date = _parse_datetime(request.form.get("due_date"), "Due date")
-            if due_date <= start_date:
-                raise ValueError("Due date must be after the start date.")
-        except ValueError as exc:
-            flash(str(exc), "danger")
-            return render_template(
-                "teacher/edit_assignment.html",
-                teacher=teacher,
-                course=course,
-                assignment=assignment,
-                current_attachment=current_attachment,
-                current_attachment_name=current_attachment_name,
-                **_teacher_nav_context(teacher),
-            )
+        if submission_file and submission_file.filename:
+            original = secure_filename(submission_file.filename)
+            filename = f'{uuid.uuid4().hex}_{original}'
+            upload_folder = os.path.join(current_app.root_path, 'static', 'uploads', 'submissions')
+            os.makedirs(upload_folder, exist_ok=True)
+            filepath = os.path.join(upload_folder, filename)
+            submission_file.save(filepath)
+            submission.submission_file = f"uploads/submissions/{filename}"
 
-        assignment_file = request.files.get("assignment_file")
-        remove_attachment = request.form.get("remove_attachment") == "1"
-        saved_new_file = None
-
-        if assignment_file and assignment_file.filename:
-            if not allowed_file(assignment_file.filename):
-                flash("Unsupported assignment file type.", "danger")
-                return render_template(
-                    "teacher/edit_assignment.html",
-                    teacher=teacher,
-                    course=course,
-                    assignment=assignment,
-                    current_attachment=current_attachment,
-                    current_attachment_name=current_attachment_name,
-                    **_teacher_nav_context(teacher),
-                )
-
-            original_name = secure_filename(assignment_file.filename)
-            saved_new_file = f"assignment_{assignment.id}_{uuid.uuid4().hex}_{original_name}"
-            os.makedirs(ACTIVE_UPLOAD_DIR, exist_ok=True)
-            assignment_file.save(os.path.join(ACTIVE_UPLOAD_DIR, saved_new_file))
-
-        try:
-            assignment.title = title
-            assignment.description = description
-            assignment.assignment_type = assignment_type
-            assignment.start_date = start_date
-            assignment.due_date = due_date
-            db.session.commit()
-
-            if saved_new_file or remove_attachment:
-                for old_filename in current_attachments:
-                    old_path = os.path.join(ACTIVE_UPLOAD_DIR, old_filename)
-                    if os.path.isfile(old_path):
-                        os.remove(old_path)
-
-            try:
-                notify_course_students(
-                    course,
-                    "Assignment updated",
-                    f"‘{title}’ was updated in {course.name}.",
-                    f"/student/courses/{course.id}",
-                )
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
-
-        except Exception as exc:
-            db.session.rollback()
-            if saved_new_file:
-                new_path = os.path.join(ACTIVE_UPLOAD_DIR, saved_new_file)
-                if os.path.isfile(new_path):
-                    os.remove(new_path)
-            flash(f"Unable to update the assignment: {exc}", "danger")
-            return render_template(
-                "teacher/edit_assignment.html",
-                teacher=teacher,
-                course=course,
-                assignment=assignment,
-                current_attachment=current_attachment,
-                current_attachment_name=current_attachment_name,
-                **_teacher_nav_context(teacher),
-            )
-
-        flash("Assignment updated successfully.", "success")
-        return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-
-    return render_template(
-        "teacher/edit_assignment.html",
-        teacher=teacher,
-        course=course,
-        assignment=assignment,
-        current_attachment=current_attachment,
-        current_attachment_name=current_attachment_name,
-        **_teacher_nav_context(teacher),
-    )
-
-
-# ------------------------- Preview Exam -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/exams/<int:exam_id>/preview")
-@login_required
-def preview_exam(teacher_id, course_id, exam_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-    exam = Exam.query.options(joinedload(Exam.questions)).get_or_404(exam_id)
-    return render_template("teacher/preview_exam.html", teacher=teacher, course=course, exam=exam)
-
-
-# ------------------------- Edit Exam -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/exams/<int:exam_id>/edit", methods=["GET", "POST"])
-@login_required
-def edit_exam_page(teacher_id, course_id, exam_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-    exam = Exam.query.options(joinedload(Exam.questions)).get_or_404(exam_id)
-
-    if current_user.id != teacher.id and current_user.role.lower() != "admin":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.dashboard", teacher_id=current_user.id))
-
-    if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        description = (request.form.get("description") or "").strip()
-
-        if not title:
-            flash("Exam title is required.", "danger")
-            return render_template("teacher/edit_exam.html", teacher=teacher, course=course, exam=exam, **_teacher_nav_context(teacher))
-
-        try:
-            start_date = _parse_datetime(request.form.get("start_date"), "Start date")
-            end_date = _parse_datetime(request.form.get("end_date"), "End date")
-            if end_date <= start_date:
-                raise ValueError("End date must be after the start date.")
-
-            numbers = _question_numbers(request.form)
-            if not numbers:
-                raise ValueError("The exam must contain at least one question.")
-
-            questions_payload = [_question_payload(request.form, num) for num in numbers]
-            calculated_total = sum(item["score"] for item in questions_payload)
-            requested_total = float(request.form.get("total_score") or calculated_total)
-
-            exam.title = title
-            exam.description = description
-            exam.start_date = start_date
-            exam.end_date = end_date
-            exam.total_score = calculated_total if requested_total != calculated_total else requested_total
-
-            ExamQuestion.query.filter_by(exam_id=exam.id).delete(synchronize_session=False)
-
-            for payload in questions_payload:
-                db.session.add(ExamQuestion(exam_id=exam.id, **payload))
-
-            db.session.commit()
-            flash("Exam and questions updated successfully!", "success")
-            return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-
-        except ValueError as exc:
-            db.session.rollback()
-            flash(str(exc), "danger")
-        except Exception as exc:
-            db.session.rollback()
-            flash(f"Error updating exam: {exc}", "danger")
-
-    return render_template("teacher/edit_exam.html", teacher=teacher, course=course, exam=exam, **_teacher_nav_context(teacher))
-
-
-# ------------------------- Edit Quiz -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/quizzes/<int:quiz_id>/edit", methods=["GET", "POST"])
-@login_required
-def edit_quiz(teacher_id, course_id, quiz_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-    quiz = Quiz.query.options(joinedload(Quiz.questions)).get_or_404(quiz_id)
-
-    if current_user.id != teacher.id and current_user.role.lower() != "admin":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.dashboard", teacher_id=current_user.id))
-
-    if request.method == "POST":
-        title = (request.form.get("title") or "").strip()
-        description = (request.form.get("description") or "").strip()
-
-        if not title:
-            flash("Quiz title is required.", "danger")
-            return render_template("teacher/edit_quiz.html", teacher=teacher, course=course, quiz=quiz, **_teacher_nav_context(teacher))
-
-        try:
-            start_date = _parse_datetime(request.form.get("start_date"), "Start date")
-            end_date = _parse_datetime(request.form.get("end_date"), "End date")
-            if end_date <= start_date:
-                raise ValueError("End date must be after the start date.")
-
-            numbers = _question_numbers(request.form)
-            if not numbers:
-                raise ValueError("The quiz must contain at least one question.")
-
-            questions_payload = [_question_payload(request.form, num) for num in numbers]
-            calculated_total = sum(item["score"] for item in questions_payload)
-            requested_total = float(request.form.get("total_score") or calculated_total)
-
-            quiz.title = title
-            quiz.description = description
-            quiz.start_date = start_date
-            quiz.end_date = end_date
-            quiz.total_score = calculated_total if requested_total != calculated_total else requested_total
-
-            if quiz.assignment:
-                quiz.assignment.title = title
-                quiz.assignment.description = description
-                quiz.assignment.start_date = start_date
-                quiz.assignment.due_date = end_date
-
-            QuizQuestion.query.filter_by(quiz_id=quiz.id).delete(synchronize_session=False)
-
-            for payload in questions_payload:
-                db.session.add(QuizQuestion(quiz_id=quiz.id, **payload))
-
-            db.session.commit()
-            flash("Quiz and questions updated successfully!", "success")
-            return redirect(url_for("teachers.view_course", teacher_id=teacher.id, course_id=course.id))
-
-        except ValueError as exc:
-            db.session.rollback()
-            flash(str(exc), "danger")
-        except Exception as exc:
-            db.session.rollback()
-            flash(f"Error updating quiz: {exc}", "danger")
-
-    return render_template(
-        "teacher/edit_quiz.html",
-        teacher=teacher,
-        course=course,
-        quiz=quiz,
-        **_teacher_nav_context(teacher),
-    )
-
-
-# ------------------------- Update Student Quiz Score -------------------------
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/quiz/<int:quiz_id>/student/<int:student_id>/update", methods=["POST"])
-@login_required
-def update_student_quiz_score(teacher_id, course_id, quiz_id, student_id):
-    quiz = Quiz.query.get_or_404(quiz_id)
-    assignment_id = quiz.assignment_id
-
-    submission = Submission.query.filter_by(student_id=student_id, assignment_id=assignment_id).first()
-    new_grade = request.form.get("score", type=float)
-
-    if submission:
-        submission.grade = new_grade
-    else:
-        submission = Submission(student_id=student_id, assignment_id=assignment_id, grade=new_grade)
         db.session.add(submission)
+        db.session.commit()
 
-    try:
-        db.session.add(
-            Notification(
-                user_id=student_id,
-                title="Quiz grade published",
-                message=f"Your grade for {quiz.title} has been updated.",
-                link=f"/student/courses/{course_id}",
-            )
+        flash('تم تسليم الواجب بنجاح!', 'success')
+        return redirect(url_for('students.view_course', course_id=course.id))
+
+    return render_template(
+        'student/submit_assignment.html',
+        assignment=assignment,
+        submission=submission,
+        has_attachment=has_attachment,
+        attachment_name=attachment_name,
+        student=current_user,
+        active_page='assignments',
+        **_student_nav_context(current_user)
+    )
+
+
+@students_bp.route('/generate_certificate/<int:course_id>')
+@login_required
+def generate_certificate(course_id):
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+
+    course = Course.query.get_or_404(course_id)
+    enrollment = Enrollment.query.filter_by(
+        student_id=current_user.id,
+        course_id=course.id,
+    ).first()
+
+    if not enrollment:
+        flash('You are not enrolled in this course.', 'warning')
+        return redirect(url_for('students.dashboard'))
+
+    certificate, progress, grade = issue_certificate(current_user, course)
+
+    if certificate is None:
+        flash(
+            f'You need a final grade of at least 60% to receive the certificate. '
+            f'Current grade: {grade:.2f}%.',
+            'warning',
         )
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
+        return redirect(url_for('students.view_course', course_id=course.id))
 
-    return jsonify({"status": "success", "message": "Grade updated"})
+    return redirect(url_for('students.certificate', course_id=course.id))
 
 
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/exam/<int:exam_id>/student/<int:student_id>/update", methods=["POST"])
+@students_bp.route('/unit/<int:unit_id>/toggle', methods=['POST'])
 @login_required
-def update_student_exam_score(teacher_id, course_id, exam_id, student_id):
-    exam = Exam.query.get_or_404(exam_id)
-    new_score = request.form.get("score", type=float)
-
-    grade = Grade.query.filter_by(exam_id=exam.id, student_id=student_id).first()
-    if grade:
-        grade.score = new_score
-    else:
-        grade = Grade(exam_id=exam.id, student_id=student_id, score=new_score)
-        db.session.add(grade)
-
-    try:
-        db.session.add(
-            Notification(
-                user_id=student_id,
-                title="Exam grade published",
-                message=f"Your grade for {exam.title} has been updated.",
-                link=f"/student/courses/{course_id}",
-            )
-        )
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-
-    return jsonify({"status": "success", "message": "Exam grade updated"})
-
-
-def generate_signature_image(teacher_name, signature_id):
-    sig_dir = (
-        os.path.join(ACTIVE_UPLOAD_DIR, "signatures")
-        if os.environ.get("VERCEL")
-        else os.path.join("app", "static", "signatures")
-    )
-    try:
-        os.makedirs(sig_dir, exist_ok=True)
-    except Exception:
-        pass
-
-    filename = f"signature_{signature_id}.png"
-    filepath = os.path.join(sig_dir, filename)
-
-    if os.path.exists(filepath):
-        return filename
-
-    try:
-        width, height = 400, 80
-        img = Image.new("RGBA", (width, height), (255, 255, 255, 0))
-        draw = ImageDraw.Draw(img)
-
-        try:
-            font = ImageFont.truetype("app/static/fonts/DancingScript-Bold.ttf", 48)
-        except Exception:
-            font = ImageFont.load_default()
-
-        draw.text((10, 10), teacher_name, fill=(0, 0, 0, 255), font=font)
-        img.save(filepath)
-    except Exception:
-        pass
-    return filename
-
-
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/student/<int:student_id>/certificate")
-@login_required
-def generate_certificate(teacher_id, course_id, student_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-    student = User.query.get_or_404(student_id)
-
-    quizzes = []
-    for quiz in course.quizzes:
-        submissions = Submission.query.filter_by(student_id=student.id, assignment_id=quiz.assignment_id).all()
-        total_score = sum(sub.grade for sub in submissions) if submissions else 0
-        quizzes.append({"completed": bool(submissions), "score": total_score})
-
-    exams = []
-    for exam in course.exams:
-        grade = Grade.query.filter_by(student_id=student.id, exam_id=exam.id).first()
-        exams.append({"completed": bool(grade), "score": grade.score if grade else 0})
-
-    activity = Activity.query.filter_by(student_id=student.id, course_id=course.id).first()
-    activity_score = activity.score if activity else None
-
-    can_print = (
-        all(q["completed"] and q["score"] >= 0 for q in quizzes)
-        and all(e["completed"] and e["score"] >= 0 for e in exams)
-        and activity_score is not None
-    )
-
-    if not can_print:
-        flash("لا يمكن إصدار الشهادة — الطالب لم ينهِ جميع المهام.", "warning")
-        return redirect(url_for("teachers.view_course", teacher_id=teacher_id, course_id=course_id))
-
-    total_quizzes_score = sum(q["score"] for q in quizzes)
-    total_quizzes_possible = sum(sum(qq.score for qq in quiz.questions) for quiz in course.quizzes)
-    total_exams_score = sum(e["score"] for e in exams)
-    total_exams_possible = sum(exam.total_score for exam in course.exams)
-    total_score = total_quizzes_score + total_exams_score + activity_score
-    total_possible = total_quizzes_possible + total_exams_possible + 100
-
-    percentage = round((total_score / total_possible) * 100, 2) if total_possible > 0 else 0
-    signature_filename = generate_signature_image(teacher.username, teacher.id)
-
-    return render_template(
-        "teacher/certificate.html",
-        teacher=teacher,
-        course=course,
-        student=student,
-        total_score=round(total_score, 2),
-        total_possible=total_possible,
-        percentage=percentage,
-        quizzes=quizzes,
-        exams=exams,
-        activity_score=activity_score,
-        today=datetime.now(),
-        signature_url=url_for("static", filename=f"signatures/{signature_filename}"),
-    )
-
-
-@teachers_bp.route("/<int:teacher_id>/certificates")
-@login_required
-def certificates(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id or current_user.role.lower() != "teacher":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-    rows = []
-    for course in Course.query.filter_by(teacher_id=teacher.id).all():
-        students = []
-        for enrollment in course.enrollments:
-            student = enrollment.student
-            students.append({
-                "student": student,
-                "progress": course_progress(student, course),
-                "grade": final_grade(student, course),
-                "certificate": Certificate.query.filter_by(student_id=student.id, course_id=course.id).first(),
-            })
-        rows.append({"course": course, "students": students})
-    count = Certificate.query.join(Course).filter(Course.teacher_id == teacher.id).count()
-    return render_template(
-        "teacher/certificates.html",
-        teacher=teacher,
-        rows=rows,
-        certificate_count=count,
-        active_page="certificates",
-        **_teacher_nav_context(teacher),
-    )
-
-
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/student/<int:student_id>/issue-certificate")
-@login_required
-def issue_student_certificate(teacher_id, course_id, student_id):
-    teacher = User.query.get_or_404(teacher_id)
-    course = Course.query.get_or_404(course_id)
-    student = User.query.get_or_404(student_id)
-    if current_user.id != teacher.id or course.teacher_id != teacher.id:
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-    certificate, progress, grade = issue_certificate(student, course)
-    if certificate:
-        flash("Certificate issued successfully.", "success")
-    else:
-        flash(f"Student is not eligible yet. Progress: {progress['percent']}%, grade: {grade}%.", "warning")
-    return redirect(url_for("teachers.certificates", teacher_id=teacher.id))
-
-
-@teachers_bp.route("/<int:teacher_id>/submissions")
-@login_required
-def submissions(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id:
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-    items = (
-        Submission.query.join(Assignment)
-        .join(Course)
-        .filter(Course.teacher_id == teacher.id)
-        .order_by(Submission.submitted_at.desc())
-        .all()
-    )
-    return render_template(
-        "teacher/submissions.html",
-        teacher=teacher,
-        submissions=items,
-        **_teacher_nav_context(teacher),
-    )
-
-
-@teachers_bp.route("/<int:teacher_id>/submission/<int:submission_id>/grade", methods=["POST"])
-@login_required
-def grade_submission(teacher_id, submission_id):
-    submission = Submission.query.get_or_404(submission_id)
-    if current_user.id != teacher_id or submission.assignment.course.teacher_id != teacher_id:
-        return jsonify({"status": "error", "message": "Access denied"}), 403
-    score = request.form.get("grade", type=float)
-    feedback = request.form.get("feedback", "").strip()
-    if score is None or score < 0 or score > 100:
-        flash("Grade must be between 0 and 100.", "danger")
-    else:
-        submission.grade = score
-        submission.feedback = feedback
-        try:
-            db.session.add(
-                Notification(
-                    user_id=submission.student_id,
-                    title="Assignment graded",
-                    message=f"Your submission for {submission.assignment.title} received {score}/100.",
-                    link=f"/student/courses/{submission.assignment.course_id}",
-                )
-            )
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
-        flash("Submission graded successfully.", "success")
-    return redirect(url_for("teachers.submissions", teacher_id=teacher_id))
-
-
-@teachers_bp.route("/<int:teacher_id>/evaluations")
-@login_required
-def evaluations(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id or current_user.role != "teacher":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-    submissions = (
-        Submission.query.join(Assignment)
-        .join(Course)
-        .filter(Course.teacher_id == teacher.id)
-        .all()
-    )
-    exam_grades = (
-        Grade.query.join(Exam)
-        .join(Course)
-        .filter(Course.teacher_id == teacher.id)
-        .all()
-    )
-    graded = [x for x in submissions if x.grade is not None]
-    scores = [x.grade for x in graded] + [g.score for g in exam_grades if g.score is not None]
-    rows = []
-    for x in sorted(graded, key=lambda z: z.submitted_at or datetime.min, reverse=True):
-        rows.append({
-            "student": x.student.name_person or x.student.username,
-            "course": x.assignment.course.code,
-            "title": x.assignment.title,
-            "type": "Assignment",
-            "score": f"{x.grade:.1f}/100",
-        })
-    for g in exam_grades:
-        rows.append({
-            "student": g.student.name_person or g.student.username,
-            "course": g.exam.course.code,
-            "title": g.exam.title,
-            "type": "Exam",
-            "score": f"{g.score:.1f}/{g.exam.total_score:g}",
-        })
-    average = round(sum(scores) / len(scores), 1) if scores else 0
-    return render_template(
-        "teacher/evaluations.html",
-        teacher=teacher,
-        graded_submissions=len(graded),
-        pending_submissions=len(submissions) - len(graded),
-        exam_grades=exam_grades,
-        average_score=average,
-        evaluation_rows=rows[:100],
-        **_teacher_nav_context(teacher),
-    )
-
-
-@teachers_bp.route("/<int:teacher_id>/reports")
-@login_required
-def reports(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id or current_user.role != "teacher":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-    courses = Course.query.filter_by(teacher_id=teacher.id).all()
-    student_ids = {e.student_id for c in courses for e in c.enrollments}
-    submissions = (
-        Submission.query.join(Assignment)
-        .join(Course)
-        .filter(Course.teacher_id == teacher.id)
-        .all()
-    )
-    report = {
-        "courses": len(courses),
-        "students": len(student_ids),
-        "submissions": len(submissions),
-        "ungraded": sum(1 for s in submissions if s.grade is None),
-    }
-    course_reports = []
-    for c in courses:
-        scores = [s.grade for a in c.assignments for s in a.submissions if s.grade is not None]
-        scores += [g.score for e in c.exams for g in e.grades if g.score is not None]
-        avg = round(sum(scores) / len(scores), 1) if scores else 0
-        course_reports.append({
-            "code": c.code,
-            "name": c.name,
-            "students": len(c.enrollments),
-            "assignments": len(c.assignments),
-            "quizzes": len(c.quizzes),
-            "exams": len(c.exams),
-            "average": avg,
-        })
-    return render_template(
-        "teacher/reports.html",
-        teacher=teacher,
-        report=report,
-        course_reports=course_reports,
-        **_teacher_nav_context(teacher),
-    )
-
-
-@teachers_bp.route("/<int:teacher_id>/profile", methods=["GET", "POST"])
-@login_required
-def profile(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id or current_user.role != "teacher":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-    if request.method == "POST":
-        email = request.form.get("email", "").strip().lower()
-        duplicate = User.query.filter(User.email == email, User.id != teacher.id).first()
-        if duplicate:
-            flash("This email is already used by another account.", "danger")
-        else:
-            teacher.name_person = request.form.get("name_person", "").strip()
-            teacher.email = email
-            teacher.phone = request.form.get("phone", "").strip()
-            teacher.department = request.form.get("department", "").strip()
-            teacher.academic_rank = request.form.get("academic_rank", "").strip()
-            teacher.office_number = request.form.get("office_number", "").strip()
-            db.session.commit()
-            flash("Profile updated successfully.", "success")
-            return redirect(url_for("teachers.profile", teacher_id=teacher.id))
-    return render_template("teacher/profile.html", teacher=teacher, **_teacher_nav_context(teacher))
-
-
-@teachers_bp.route("/<int:teacher_id>/help")
-@login_required
-def help_center(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id or current_user.role.lower() != "teacher":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-    return render_template(
-        "teacher/help.html",
-        teacher=teacher,
-        active_page="help",
-        **_teacher_nav_context(teacher),
-    )
-
-
-# ------------------------- Notifications System -------------------------
-@teachers_bp.route("/<int:teacher_id>/notifications")
-@login_required
-def notifications(teacher_id):
-    teacher = User.query.get_or_404(teacher_id)
-    if current_user.id != teacher.id or current_user.role.lower() != "teacher":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-
-    try:
-        items = Notification.query.filter_by(user_id=teacher.id).order_by(Notification.created_at.desc()).all()
-    except Exception:
-        db.session.rollback()
-        items = []
-
-    try:
-        nav_ctx = _teacher_nav_context(teacher)
-    except Exception:
-        nav_ctx = {"nav_ungraded": 0, "nav_notifications": len(items)}
-
-    return render_template(
-        "teacher/notifications.html",
-        teacher=teacher,
-        notifications=items,
-        active_page="notifications",
-        **nav_ctx
-    )
-
-
-@teachers_bp.route("/<int:teacher_id>/notifications/read", methods=["POST"])
-@login_required
-def mark_notifications_read(teacher_id):
-    if current_user.id != teacher_id or current_user.role.lower() != "teacher":
-        return jsonify({"status": "error"}), 403
-    try:
-        Notification.query.filter_by(user_id=teacher_id, is_read=False).update({"is_read": True})
-        db.session.commit()
-        flash("All notifications marked as read.", "success")
-    except Exception:
-        db.session.rollback()
-    return redirect(url_for("teachers.notifications", teacher_id=teacher_id))
-
-
-@teachers_bp.route("/<int:teacher_id>/notifications/delete/<int:notif_id>", methods=["POST"])
-@login_required
-def delete_notification(teacher_id, notif_id):
-    if current_user.id != teacher_id or current_user.role.lower() != "teacher":
-        flash("Access denied.", "danger")
-        return redirect(url_for("teachers.login"))
-
-    try:
-        notif = Notification.query.filter_by(id=notif_id, user_id=teacher_id).first()
-        if notif:
-            db.session.delete(notif)
-            db.session.commit()
-            flash("Notification removed.", "success")
-    except Exception:
-        db.session.rollback()
-    return redirect(url_for("teachers.notifications", teacher_id=teacher_id))
-
-
-def _owns_course(teacher_id, course):
-    return (
-        current_user.is_authenticated
-        and current_user.role == "teacher"
-        and current_user.id == teacher_id
-        and course.teacher_id == teacher_id
-    )
-
-
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/units/<int:unit_id>/delete", methods=["POST"])
-@login_required
-def delete_unit(teacher_id, course_id, unit_id):
-    course = Course.query.get_or_404(course_id)
+def toggle_unit(unit_id):
     unit = Unit.query.get_or_404(unit_id)
-    if not _owns_course(teacher_id, course) or unit.course_id != course.id:
-        flash("Access denied.", "danger")
-    else:
-        if unit.file_path:
-            path = os.path.join(ACTIVE_UPLOAD_DIR, unit.file_path)
-            if os.path.isfile(path):
-                os.remove(path)
-        db.session.delete(unit)
-        db.session.commit()
-        flash("Unit deleted successfully.", "success")
-    return redirect(url_for("teachers.view_course", teacher_id=teacher_id, course_id=course_id))
-
-
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/assignments/<int:assignment_id>/delete", methods=["POST"])
-@login_required
-def delete_assignment(teacher_id, course_id, assignment_id):
-    course = Course.query.get_or_404(course_id)
-    item = Assignment.query.get_or_404(assignment_id)
-    if not _owns_course(teacher_id, course) or item.course_id != course.id:
-        flash("Access denied.", "danger")
-    else:
+    if not Enrollment.query.filter_by(student_id=current_user.id, course_id=unit.course_id).first():
+        flash('You are not enrolled in this course.', 'danger')
+        return redirect(url_for('students.dashboard'))
+    item = UnitCompletion.query.filter_by(student_id=current_user.id, unit_id=unit.id).first()
+    if item:
         db.session.delete(item)
-        db.session.commit()
-        flash("Assignment deleted successfully.", "success")
-    return redirect(url_for("teachers.view_course", teacher_id=teacher_id, course_id=course_id))
-
-
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/quizzes/<int:quiz_id>/delete", methods=["POST"])
-@login_required
-def delete_quiz(teacher_id, course_id, quiz_id):
-    course = Course.query.get_or_404(course_id)
-    quiz = Quiz.query.get_or_404(quiz_id)
-    if not _owns_course(teacher_id, course) or quiz.course_id != course.id:
-        flash("Access denied.", "danger")
+        flash('Unit marked as incomplete.', 'info')
     else:
-        assignment = quiz.assignment
-        db.session.delete(assignment if assignment else quiz)
-        db.session.commit()
-        flash("Quiz deleted successfully.", "success")
-    return redirect(url_for("teachers.view_course", teacher_id=teacher_id, course_id=course_id))
+        db.session.add(UnitCompletion(student_id=current_user.id, unit_id=unit.id))
+        flash('Unit completed. Great work!', 'success')
+    db.session.commit()
+    return redirect(url_for('students.view_course', course_id=unit.course_id))
 
 
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/exams/<int:exam_id>/delete", methods=["POST"])
+@students_bp.route('/notifications')
 @login_required
-def delete_exam(teacher_id, course_id, exam_id):
-    course = Course.query.get_or_404(course_id)
-    exam = Exam.query.get_or_404(exam_id)
-    if not _owns_course(teacher_id, course) or exam.course_id != course.id:
-        flash("Access denied.", "danger")
-    else:
-        db.session.delete(exam)
-        db.session.commit()
-        flash("Exam deleted successfully.", "success")
-    return redirect(url_for("teachers.view_course", teacher_id=teacher_id, course_id=course_id))
+def notifications():
+    items = Notification.query.filter_by(user_id=current_user.id).order_by(Notification.created_at.desc()).all()
+    return render_template('student/notifications.html', notifications=items, student=current_user, active_page='notifications', **_student_nav_context(current_user))
 
 
-@teachers_bp.route("/<int:teacher_id>/courses/<int:course_id>/students/<int:student_id>/activity/delete", methods=["POST"])
+@students_bp.route('/notifications/read-all', methods=['POST'])
 @login_required
-def delete_activity(teacher_id, course_id, student_id):
+def read_all_notifications():
+    Notification.query.filter_by(user_id=current_user.id, is_read=False).update({'is_read': True}, synchronize_session=False)
+    db.session.commit()
+    return redirect(url_for('students.notifications'))
+
+
+@students_bp.route('/certificates')
+@login_required
+def certificates():
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+
+    for enrollment in current_user.enrollments:
+        issue_certificate(current_user, enrollment.course)
+
+    items = Certificate.query.filter_by(
+        student_id=current_user.id
+    ).order_by(Certificate.issued_at.desc()).all()
+
+    return render_template(
+        'student/certificates.html',
+        student=current_user,
+        certificates=items,
+        active_page='certificates',
+        **_student_nav_context(current_user),
+    )
+
+
+@students_bp.route('/certificate/<int:course_id>')
+@login_required
+def certificate(course_id):
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+
     course = Course.query.get_or_404(course_id)
-    if not _owns_course(teacher_id, course):
-        flash("Access denied.", "danger")
-    else:
-        Activity.query.filter_by(student_id=student_id, course_id=course_id).delete()
+    enrollment = Enrollment.query.filter_by(
+        student_id=current_user.id,
+        course_id=course.id,
+    ).first()
+
+    if not enrollment:
+        flash('You are not enrolled in this course.', 'warning')
+        return redirect(url_for('students.dashboard'))
+
+    certificate_row, progress, grade = issue_certificate(current_user, course)
+
+    if certificate_row is None:
+        flash(
+            f'Certificate unavailable. A final grade of at least 60% is required. '
+            f'Current grade: {grade:.2f}%.',
+            'warning',
+        )
+        return redirect(url_for('students.view_course', course_id=course.id))
+
+    return render_template(
+        'student/certificate.html',
+        student=current_user,
+        course=course,
+        teacher=course.teacher,
+        percentage=certificate_row.final_grade,
+        certificate=certificate_row,
+        today=certificate_row.issued_at,
+        progress=progress,
+    )
+
+
+def _student_nav_context(student):
+    unread = Notification.query.filter_by(user_id=student.id, is_read=False).count()
+    pending_assignments = 0
+    upcoming = []
+    now = datetime.now(timezone.utc)
+    for enrollment in student.enrollments:
+        for assignment in enrollment.course.assignments:
+            if assignment.assignment_type == 'quiz':
+                continue
+            submitted = Submission.query.filter_by(student_id=student.id, assignment_id=assignment.id).first()
+            if not submitted:
+                pending_assignments += 1
+                upcoming.append(assignment)
+    upcoming.sort(key=lambda x: x.due_date or now)
+    return {
+        'student_nav_unread': unread,
+        'student_nav_pending': pending_assignments,
+        'student_upcoming': upcoming[:5],
+    }
+
+
+@students_bp.route('/courses')
+@login_required
+def courses():
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+    cards = []
+    for enrollment in current_user.enrollments:
+        course = enrollment.course
+        cards.append({
+            'course': course,
+            'progress': course_progress(current_user, course),
+            'grade': final_grade(current_user, course),
+            'certificate': Certificate.query.filter_by(student_id=current_user.id, course_id=course.id).first(),
+        })
+    return render_template('student/courses.html', student=current_user, course_cards=cards,
+                           active_page='courses', **_student_nav_context(current_user))
+
+
+@students_bp.route('/assignments')
+@login_required
+def assignments():
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+    rows = []
+    now = datetime.now(timezone.utc)
+    for enrollment in current_user.enrollments:
+        for assignment in enrollment.course.assignments:
+            if assignment.assignment_type == 'quiz':
+                continue
+            submission = Submission.query.filter_by(student_id=current_user.id, assignment_id=assignment.id).first()
+            due = assignment.due_date
+            if due and due.tzinfo is None:
+                due = due.replace(tzinfo=timezone.utc)
+            rows.append({
+                'assignment': assignment,
+                'submission': submission,
+                'is_overdue': bool(due and now > due and not submission),
+                'is_late': bool(submission and due and submission.submitted_at and submission.submitted_at.replace(tzinfo=submission.submitted_at.tzinfo or timezone.utc) > due),
+            })
+    rows.sort(key=lambda x: x['assignment'].due_date or now)
+    return render_template('student/assignments.html', student=current_user, assignment_rows=rows,
+                           active_page='assignments', **_student_nav_context(current_user))
+
+
+@students_bp.route('/grades')
+@login_required
+def grades():
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+    course_rows = []
+    for enrollment in current_user.enrollments:
+        course = enrollment.course
+        assignment_scores = []
+        for assignment in course.assignments:
+            if assignment.assignment_type == 'quiz':
+                continue
+            submission = Submission.query.filter_by(student_id=current_user.id, assignment_id=assignment.id).first()
+            assignment_scores.append({'title': assignment.title, 'score': submission.grade if submission else None,
+                                      'feedback': submission.feedback if submission else None})
+        quiz_scores = []
+        for quiz in course.quizzes:
+            submission = Submission.query.filter_by(student_id=current_user.id, assignment_id=quiz.assignment_id).first()
+            total = sum(q.score for q in quiz.questions) or 1
+            quiz_scores.append({'title': quiz.title, 'score': submission.grade if submission else None, 'total': total})
+        exam_scores = []
+        for exam in course.exams:
+            grade_row = Grade.query.filter_by(student_id=current_user.id, exam_id=exam.id).first()
+            exam_scores.append({'title': exam.title, 'score': grade_row.score if grade_row else None, 'total': exam.total_score})
+        course_rows.append({'course': course, 'assignments': assignment_scores, 'quizzes': quiz_scores,
+                            'exams': exam_scores, 'final': final_grade(current_user, course)})
+    return render_template('student/grades.html', student=current_user, course_rows=course_rows,
+                           active_page='grades', **_student_nav_context(current_user))
+
+
+@students_bp.route('/reports')
+@login_required
+def reports():
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+    report_rows = []
+    for enrollment in current_user.enrollments:
+        course = enrollment.course
+        progress = course_progress(current_user, course)
+        report_rows.append({'course': course, 'progress': progress,
+                            'final': final_grade(current_user, course),
+                            'certificate': Certificate.query.filter_by(student_id=current_user.id, course_id=course.id).first()})
+    return render_template('student/reports.html', student=current_user, report_rows=report_rows,
+                           active_page='reports', **_student_nav_context(current_user))
+
+
+@students_bp.route('/profile', methods=['GET', 'POST'])
+@login_required
+def student_profile():
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+    if request.method == 'POST':
+        current_user.name_person = request.form.get('name_person', '').strip() or current_user.name_person
+        current_user.phone = request.form.get('phone', '').strip()
+        current_user.gender = request.form.get('gender', '').strip()
+        new_password = request.form.get('new_password', '').strip()
+        if new_password:
+            if len(new_password) < 6:
+                flash('Password must contain at least 6 characters.', 'warning')
+                return redirect(url_for('students.student_profile'))
+            current_user.set_password(new_password)
         db.session.commit()
-        flash("Activity score removed.", "success")
-    return redirect(url_for("teachers.view_course", teacher_id=teacher_id, course_id=course_id))
+        flash('Profile updated successfully.', 'success')
+        return redirect(url_for('students.student_profile'))
+    return render_template('student/profile.html', student=current_user, active_page='profile',
+                           **_student_nav_context(current_user))
+
+
+@students_bp.route('/settings', methods=['GET', 'POST'])
+@login_required
+def settings():
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+    if request.method == 'POST':
+        flash('Your display preferences have been saved for this browser.', 'success')
+        return redirect(url_for('students.settings'))
+    return render_template('student/settings.html', student=current_user, active_page='settings',
+                           **_student_nav_context(current_user))
+
+
+@students_bp.route('/help')
+@login_required
+def help_center():
+    if current_user.role.lower() != 'student':
+        flash('Access denied.', 'danger')
+        return redirect(url_for('students.login'))
+    return render_template(
+        'student/help.html',
+        student=current_user,
+        active_page='help',
+        **_student_nav_context(current_user),
+    )
+
+
+@students_bp.route("/unit/<int:unit_id>/download")
+@login_required
+def download_unit_file(unit_id):
+    unit = Unit.query.get_or_404(unit_id)
+
+    if unit.file_data:
+        filename = unit.file_path or f"{unit.title}.pptx"
+        mimetype = unit.file_mimetype or "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        return send_file(
+            io.BytesIO(unit.file_data),
+            download_name=filename,
+            as_attachment=True,
+            mimetype=mimetype
+        )
+
+    if unit.file_path:
+        local_path = os.path.join(current_app.root_path, 'static', unit.file_path.replace('static/', '').lstrip('/'))
+        if os.path.exists(local_path):
+            return send_file(local_path, as_attachment=True)
+
+    flash("ملف المادة غير متوفر حالياً.", "warning")
+    return redirect(url_for("students.view_course", course_id=unit.course_id))
